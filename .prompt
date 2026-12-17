@@ -10,6 +10,8 @@ the project is called djabba. it:
 * implements a hermetic mcp for use only by the inferior agent process.
 * implements a host mcp, for use by humans to direct it.
 
+every host mcp command is also available as a cli command.
+
 the database is thus:
 
 * a cell: a dynamic thing, generated, which has a UUID and references other UUIDs. it has a name, description, a content-type
@@ -22,7 +24,7 @@ the database is thus:
      * typescript will do the same.
      * css will just use a prefix.
 * a blob: a static, unchanging thing which has a hash sha256 and reference other blobs in a merkle tree.
-* a root: set of one or more hashes of blobs which form a merkle tree/forest. they have a name like 'hs-main' or 'ts-main'
+* a root: set of one or more hashes of blobs which form a merkle tree/forest. they have a name like 'hs-main' or 'ts-main', and can point to more than one hash in a polyglot fashion
 * a audit: a complete plain text log of every change that has been made in the system.
 
 content types for the cells will be:
@@ -41,7 +43,7 @@ a blob can be:
 * the generated output from a cell.
 * otherwise, they might be opaque blobs like PNG images or whatever.
 
-there can be many-to-many relationships linking cell to blob, and root to cell.
+there can be many-to-many relationships linking cell to blob, and root to cell(s).
 
 roots are like git or nix roots, and are managed by the host mcp, not accessible to the hermetic mcp.
 
@@ -65,11 +67,16 @@ or
 M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.x
 M_e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.x
 
+a blob can't contain its own hash.
+
 the hermetic mcp will provide:
 
 * a way to query metadata about the thing it has been prompted to implement
 * to lookup other cells by UUID or hash
 * to get full metadata about those cells
+* a command "submit", to submit the resulting blob back to djabba,
+  which will type-check it and provide feedback that the inferior
+  agent can fix and iterate on.
 
 the host mcp will provide:
 
@@ -77,28 +84,52 @@ the host mcp will provide:
 * a way to modify an existing cell
 * a way to get metadata about a cell
 * a fast way to produce the topological graph for a cell
+* realize a cell (with a force option)
 * ability to delete and set new roots
+* delete a cell
+* list cells
+* gc to clear unreachable blobs
+* show the audit log
+* list roots
+* put and get raw/opaque blobs
 
-when a cell is updated, the hash it points to should be removed
+when a cell is updated, the hash it points to should be
+removed. dependents of a cell should also have their hashes set to
+null.
 
 djabba's `realize' operation must perform a `ghc' code compile to
 check before writing it, and failing if it doesn't succeed. use a
 directory called `djabba-dist' to store directories of the form
 djabba-dist/$hash-prefix/$hash/, inside which would be M_$hash.hs to
 compile and ghc producing corresponding M_$hash.hi, M_$hash.o. the
-$hash-prefix will be the first 4 characters of the hash. add a
-djabba compile command which accepts a root. if the root is pointing
-to a haskell blob, then compile all the modules in the dependency
-graph with ghc to an output file called djabba-dist/$root_name/,
-enable GHC parallelism via -j. similar story for TypeScript where viable
+$hash-prefix will be the first 4 characters of the hash (and a leading
+_ to avoid clashing with root names). add a djabba compile command
+which accepts a root. if the root is pointing to a haskell blob, then
+compile all the modules in the dependency graph with ghc to an output
+file called djabba-dist/$root_name/, enable GHC parallelism via
+-j. similar story for TypeScript where viable
+
+"realize" (of any kind) calls in the cli should report progress.
 
 the `compile_root` command will create, for Haskell, a `Main.hs` file
 which imports the root hash from the right module, and sets main =
-M_foo.x, and builds a binary called the name of the root. ghc should be given -i for each module to reference all the source files.  and compile_root should refuse to build if the cell it points to disagrees on the hash.
+M_foo.x, and builds a binary called the name of the root. ghc should
+be given -i for each module to reference all the source files (do not
+copy any haskell files into the root's dist directory).  and
+compile_root should refuse to build if the cell it points to disagrees
+on the hash.
 
-for TypeScript, it will create a main entry point for an SPA app  as a .js file and an index.html file that simply loads up the script
+for TypeScript, it will create a main entry point for an SPA app as a
+.js file and an index.html file that simply loads up the script
 
-in the directory examples/graph, make a new djabba db. implement a simple SPA web app using djabba, haskell backend, react typescript frontend, that can take any djabba database as its input and render its root(s) as a graph, with the (truncated) uuid, name, content type, description, (truncated) hash, attributes in each node. and a clickable link that pops up a a plaintext source code viewer of the blob. then start the server looking at its own djabba db and give me a browser link to view it.
+in the directory examples/graph, make a new djabba db. implement a
+simple SPA web app using djabba, haskell backend, react typescript
+frontend, that can take any djabba database as its input and render
+its root(s) as a graph, with the (truncated) uuid, name, content type,
+description, (truncated) hash, attributes in each node. and a
+clickable link that pops up a a plaintext source code viewer of the
+blob. then start the server looking at its own djabba db and give me a
+browser link to view it. use react-flow library.
 
 there should be a cli and mcp command which exports a djabba.yaml file
 of every cell, with the key being the uuid, and properties of a sub
@@ -108,9 +139,10 @@ import, which do the obvious things
 
 when anything is realised, update a djabba.lock.yaml file, which is
 like djabba.yaml but only contains UUIDs and hashes. add a 'lock'
-command to update the lock file
+command to update the lock file. the lock file is not updated by
+update_cell and import, ONLY by realization and the lock command.
 
-and let's add a command (both cli and host mcp) that realises all
-nodes up to a root one by one, and on success repoints the root's
-cell/blobs appropriately. in the cli mode, prints the realising output
-progress
+and let's add a command "realize-root" for cli (and realize_root for
+mcp) that realises all nodes up to a root one by one, and on success
+repoints the root's cell/blobs appropriately. in the cli mode, prints
+the realising output progress
