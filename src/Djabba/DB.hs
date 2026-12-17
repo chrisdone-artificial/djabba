@@ -14,6 +14,8 @@ module Djabba.DB
   -- * Cells
   , insertCell
   , updateCell
+  , ImportReport (..)
+  , importCells
   , deleteCell
   , getCell
   , getCellOrFail
@@ -47,6 +49,8 @@ module Djabba.DB
 
 import Control.Exception (onException, throwIO)
 import Control.Monad (forM, forM_, unless)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -309,6 +313,78 @@ updateCell conn actor uuid ci@CellInput {..} = withTxE conn $ do
               <> T.unlines (map ("  " <>) (T.lines (describeInput ci)))
               <> refSummary deps assets
           Right <$> invalidateCell conn actor uuid
+  where
+    toInput c = CellInput (cellName c) (cellDescription c) (cellContentType c) (cellAttributes c)
+
+-- | What 'importCells' did.
+data ImportReport = ImportReport
+  { importCreated :: [UUID]
+  , importUpdated :: [UUID]
+  , importUnchanged :: [UUID]
+  , importLinked :: [UUID]
+  -- ^ Cells whose output was set to the hash given for them.
+  , importMissing :: [(UUID, Hash)]
+  -- ^ Cells whose given hash is not a blob of the right kind in this
+  -- database, so they were left without it.
+  }
+
+-- | Create or update cells by UUID, all in one transaction. Cells that are
+-- not listed are left alone. The cells may refer to each other in any
+-- order. An updated cell loses its output, as do its dependents, like
+-- 'updateCell'. After that, a cell given a hash gets that blob as its
+-- output, if the database has the blob.
+importCells :: Conn -> Actor -> [(UUID, CellInput, Maybe Hash)] -> IO (Either Text ImportReport)
+importCells conn actor items = withTxE conn . runExceptT $ do
+  now <- lift getCurrentTime
+  olds <- lift (forM items (\(u, _, _) -> getCell conn u))
+  let classed = zip items olds
+      created = [(u, ci) | ((u, ci, _), Nothing) <- classed]
+      updated = [(u, ci, old) | ((u, ci, _), Just old) <- classed, toInput old /= ci]
+      unchanged = [u | ((u, ci, _), Just old) <- classed, toInput old == ci]
+  -- All the rows first, so that references between the cells resolve.
+  lift . forM_ created $ \(u, CellInput {..}) ->
+    execute
+      conn
+      "INSERT INTO cells (uuid, name, description, content_type, attributes, created_at, updated_at)\
+      \ VALUES (?, ?, ?, ?, ?, ?, ?)"
+      (u2t u, ciName, ciDescription, contentTypeText ciContentType, encodeAttrs ciAttributes, now, now)
+  lift . forM_ updated $ \(u, CellInput {..}, _) ->
+    execute
+      conn
+      "UPDATE cells SET name = ?, description = ?, content_type = ?, attributes = ?, updated_at = ?\
+      \ WHERE uuid = ?"
+      (ciName, ciDescription, contentTypeText ciContentType, encodeAttrs ciAttributes, now, u2t u)
+  let refs u ci = ExceptT (either (\e -> Left ("cell " <> u2t u <> ": " <> e)) Right <$> syncRefs conn u ci)
+  forM_ created $ \(u, ci) -> do
+    (deps, assets) <- refs u ci
+    lift . audit conn actor $ "define cell " <> u2t u <> "\n" <> describeInput ci <> refSummary deps assets
+  forM_ updated $ \(u, ci, old) -> do
+    (deps, assets) <- refs u ci
+    lift . audit conn actor $
+      "update cell "
+        <> u2t u
+        <> "\n  was:\n"
+        <> T.unlines (map ("  " <>) (T.lines (describeInput (toInput old))))
+        <> "  now:\n"
+        <> T.unlines (map ("  " <>) (T.lines (describeInput ci)))
+        <> refSummary deps assets
+  lift (forM_ updated (\(u, _, _) -> invalidateCell conn actor u))
+  outs <- lift . forM [(u, ci, h) | (u, ci, Just h) <- items] $ \(u, ci, h) -> do
+    cur <- cellBlob <$> getCellOrFail conn u
+    blob <- getBlob conn h
+    let fits = fmap blobMediaType blob == Just (langMediaType (contentTypeLang (ciContentType ci)))
+    if
+      | cur == Just h -> pure Nothing
+      | fits -> Just (Right u) <$ setCellOutput conn actor u h
+      | otherwise -> pure (Just (Left (u, h)))
+  pure
+    ImportReport
+      { importCreated = map fst created
+      , importUpdated = [u | (u, _, _) <- updated]
+      , importUnchanged = unchanged
+      , importLinked = [u | Just (Right u) <- outs]
+      , importMissing = [m | Just (Left m) <- outs]
+      }
   where
     toInput c = CellInput (cellName c) (cellDescription c) (cellContentType c) (cellAttributes c)
 

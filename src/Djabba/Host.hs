@@ -22,6 +22,7 @@ import Djabba.Graph
 import Djabba.MCP
 import Djabba.Realize
 import Djabba.Types
+import Djabba.Yaml
 
 hostInstructions :: Text
 hostInstructions =
@@ -59,7 +60,7 @@ cellView conn c = do
       ]
 
 hostTools :: Env -> [Tool]
-hostTools env@Env {envConn = conn, envActor = actor, envBuild = build} =
+hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml = yaml} =
   [ Tool
       { toolName = "define_cell"
       , toolDescription =
@@ -300,6 +301,44 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build} =
                 files <- exportBlobs conn (rootBlobs r) (T.unpack dir)
                 audit conn actor ("export root " <> name <> " to " <> dir)
                 pure (Right (object ["files" .= files]))
+      }
+  , Tool
+      { toolName = "export"
+      , toolDescription =
+          "Write every cell to a YAML file: a map from cell UUID to its name, content_type, \
+          \description, attributes and, if it is realized, the hash of its output blob. The \
+          \generated code is not included."
+      , toolSchema = schemaObject [("path", pString "The file to write (default: djabba.yaml next to the database)")] []
+      , toolRun = \a -> either (pure . Left) id $ do
+          path <- maybe yaml T.unpack <$> optArg "path" a
+          pure $ do
+            n <- exportCells conn actor path
+            pure (Right (object ["path" .= path, "cells" .= n]))
+      }
+  , Tool
+      { toolName = "import"
+      , toolDescription =
+          "Read a YAML file written by `export` and create or update the cells in it, keeping \
+          \their UUIDs, all or nothing. Cells not in the file are left alone. A cell that changes \
+          \loses its output, as with update_cell. A cell with a hash in the file gets that blob \
+          \as its output if this database has the blob; otherwise it is listed under \
+          \`missing_blobs` and needs realizing."
+      , toolSchema = schemaObject [("path", pString "The file to read (default: djabba.yaml next to the database)")] []
+      , toolRun = \a -> either (pure . Left) id $ do
+          path <- maybe yaml T.unpack <$> optArg "path" a
+          pure $
+            fmap
+              ( \ImportReport {..} ->
+                  object
+                    [ "path" .= path
+                    , "created" .= importCreated
+                    , "updated" .= importUpdated
+                    , "unchanged" .= length importUnchanged
+                    , "outputs_linked" .= importLinked
+                    , "missing_blobs" .= [object ["uuid" .= u, "hash" .= h] | (u, h) <- importMissing]
+                    ]
+              )
+              <$> importCellsFile conn actor path
       }
   , Tool
       { toolName = "compile_root"

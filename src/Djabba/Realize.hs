@@ -29,6 +29,8 @@ data Env = Env
   -- Normally 'Djabba.Inferior.runInferior'; tests substitute a fake.
   , envBuild :: Build
   -- ^ Where and how blobs are compiled.
+  , envYaml :: FilePath
+  -- ^ Where @export@ and @import@ keep the cells by default.
   , envActor :: Actor
   , envLog :: Text -> IO ()
   }

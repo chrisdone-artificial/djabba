@@ -38,6 +38,8 @@ data Command
   | Tools
   | Audit (Maybe Int)
   | Compile Text
+  | Export (Maybe FilePath)
+  | Import (Maybe FilePath)
 
 main :: IO ()
 main = do
@@ -52,6 +54,7 @@ main = do
             { envConn = conn
             , envRunInferior = claudeRunner (gInferior g) dbPath build
             , envBuild = build
+            , envYaml = takeDirectory dbPath </> "djabba.yaml"
             , envActor = "host"
             , envLog = hPutStrLn stderr . ("djabba: " <>) . T.unpack
             }
@@ -61,6 +64,8 @@ main = do
       Tools -> forM_ (hostTools env) $ \t -> TIO.putStrLn (toolName t <> "\n    " <> toolDescription t)
       Audit lim -> runTool env "audit_log" (maybe mempty (\n -> KM.singleton "limit" (A.toJSON n)) lim)
       Compile root -> runTool env {envActor = "cli"} "compile_root" (KM.singleton "name" (A.toJSON root))
+      Export path -> runTool env {envActor = "cli"} "export" (pathArg path)
+      Import path -> runTool env {envActor = "cli"} "import" (pathArg path)
       Call name margs -> do
         args <- case margs of
           Nothing -> pure mempty
@@ -75,6 +80,7 @@ main = do
           toolRun t args >>= \case
             Left e -> TIO.hPutStrLn stderr e >> exitFailure
             Right v -> printText v
+    pathArg = maybe mempty (KM.singleton "path" . A.toJSON)
     decodeArgs bs = case A.eitherDecode bs of
       Left e -> hPutStrLn stderr ("bad JSON arguments: " <> e) >> exitFailure
       Right o -> pure o
@@ -128,6 +134,18 @@ commandP =
           ( info
               (Compile <$> strArgument (metavar "ROOT" <> help "Root name"))
               (progDesc "Compile a root into <dist>/ROOT/: an executable named ROOT for Haskell (ghc --make -j); main.js, bundle.js and index.html for TypeScript (tsc, esbuild)")
+          )
+        <> command
+          "export"
+          ( info
+              (Export <$> optional (strArgument (metavar "FILE" <> help "Default: djabba.yaml next to the database")))
+              (progDesc "Write every cell's metadata (not the generated code) to a YAML file, keyed by UUID")
+          )
+        <> command
+          "import"
+          ( info
+              (Import <$> optional (strArgument (metavar "FILE" <> help "Default: djabba.yaml next to the database")))
+              (progDesc "Create or update the cells listed in a YAML file written by export")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
         <> command

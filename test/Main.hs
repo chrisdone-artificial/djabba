@@ -183,6 +183,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           { envConn = conn
           , envRunInferior = fakeAgent conn build counter sources
           , envBuild = build
+          , envYaml = dir </> "djabba.yaml"
           , envActor = "test"
           , envLog = const (pure ())
           }
@@ -415,6 +416,50 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "tree blob must mention child" (isLeft' badTree)
   goodTree <- hostCall env "put_blob" ["media_type" .= ("text/plain" :: Text), "text" .= ("tree: " <> leafH), "children" .= [leaf]]
   check f "tree blob accepted" (not (isLeft' goodTree))
+
+  -- Cells as YAML, and back into another database.
+  let yamlFile = dir </> "cells.yaml"
+      arr k v = case getField k v of Array xs -> V.toList xs; _ -> []
+  Right _ <- hostCall env "export" ["path" .= yamlFile]
+  yamlText <- T.pack <$> readFile yamlFile
+  cells1 <- listCells conn
+  check f "export lists every cell by uuid" (all ((`T.isInfixOf` yamlText) . (<> ":") . UUID.toText . cellUuid) cells1)
+  check f "export has hashes but no code" $
+    all (`T.isInfixOf` yamlText) ["hash: " <> unHash h | Just h <- map cellBlob cells1] && not ("data T" `T.isInfixOf` yamlText)
+  conn2 <- openDB (dir </> "second.db")
+  let env2 = env {envConn = conn2}
+      inputs c = Map.fromList . map (\x -> (cellUuid x, (cellName x, cellDescription x, cellContentType x, cellAttributes x))) <$> listCells c
+  Right imp1 <- hostCall env2 "import" ["path" .= yamlFile]
+  same <- (==) <$> inputs conn <*> inputs conn2
+  check f "import recreates the cells with their uuids" (same && length (arr "created" imp1) == length cells1)
+  deps1 <- cellDirectRefs conn greet
+  deps2 <- cellDirectRefs conn2 greet
+  check f "import restores dependency edges" (deps1 == deps2 && not (null deps2))
+  check f "import reports hashes whose blobs are absent" $
+    length (arr "missing_blobs" imp1) == length [() | Just _ <- map cellBlob cells1]
+  Right imp2 <- hostCall env2 "import" ["path" .= yamlFile]
+  check f "importing again changes nothing" (null (arr "created" imp2) && null (arr "updated" imp2))
+  Right impSelf <- hostCall env "import" ["path" .= yamlFile]
+  check f "importing into the source changes nothing" $
+    null (arr "created" impSelf) && null (arr "updated" impSelf) && null (arr "missing_blobs" impSelf)
+  writeFile yamlFile (T.unpack (T.replace "name: Person\n" "name: PersonEdited\n" yamlText))
+  Right imp3 <- hostCall env2 "import" ["path" .= yamlFile]
+  edited <- fmap cellName <$> getCell conn2 person
+  check f "import updates a changed cell" (arr "updated" imp3 == [String (UUID.toText person)] && edited == Just "PersonEdited")
+  writeFile yamlFile . unlines $
+    [ "11111111-1111-4111-8111-111111111111:"
+    , "  name: fine"
+    , "  content_type: haskell-value"
+    , "  description: Fine."
+    , "22222222-2222-4222-8222-222222222222:"
+    , "  name: dangling"
+    , "  content_type: haskell-value"
+    , "  description: Uses 33333333-3333-4333-8333-333333333333."
+    ]
+  bad <- hostCall env2 "import" ["path" .= yamlFile]
+  n2 <- length <$> listCells conn2
+  check f "import with an unknown reference changes nothing" (isLeft' bad && n2 == length cells1)
+  closeDB conn2
 
   au <- listAudit conn Nothing
   check f "audit log records changes" (length au > 10)
