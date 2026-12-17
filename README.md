@@ -27,13 +27,18 @@ To use the host MCP from your own Claude Code session:
 claude mcp add djabba -- "$(cabal list-bin djabba)" --db "$PWD/djabba.db" host-mcp
 ```
 
-Every host tool can also be called from the shell:
+Every host tool is also a command, named like the tool with hyphens, with
+one option per argument (`djabba define-cell --help`):
 
 ```sh
-djabba tools                                   # list them
+djabba define-cell --name Shape --description "…" --content-type haskell-type \
+  --attributes type-signature='Int -> Int'     # KEY=VALUE, repeatable
+djabba --model sonnet realize-cell --uuid … --force
+djabba set-root --name hs-main --cells … --cells …   # lists: repeat the option
+djabba list-roots
+djabba tools                                   # list the tools
 djabba call define_cell '{"name":"Shape","description":"…","content_type":"haskell-type"}'
-djabba --model sonnet call realize_cell '{"uuid":"…"}'
-djabba audit -n 20
+djabba audit -n 20                             # short for audit-log --limit 20
 djabba realize-root hs-main                    # realize a root's cells, then repoint it
 djabba compile hs-main                         # build a root into djabba-dist/hs-main/
 ```
@@ -121,12 +126,12 @@ Code is compiled before it is stored. Code that does not compile is never
 stored, and the realization fails.
 
 Each blob is compiled in its own directory under the dist directory, named
-by its hash and filed under the hash's first four characters:
+by its hash and filed under `_` and the hash's first four characters:
 
 ```
-djabba-dist/2b66/2b66c805…/M_2b66c805….hs    the source, with its module header
-djabba-dist/2b66/2b66c805…/M_2b66c805….hi    what `ghc -c` made of it
-djabba-dist/2b66/2b66c805…/M_2b66c805….o
+djabba-dist/_2b66/2b66c805…/M_2b66c805….hs   the source, with its module header
+djabba-dist/_2b66/2b66c805…/M_2b66c805….hi   what `ghc -c` made of it
+djabba-dist/_2b66/2b66c805…/M_2b66c805….o
 ```
 
 * Haskell is compiled with `ghc -c`. It finds the dependencies' `.hi` files
@@ -200,8 +205,8 @@ and all their descendants into `djabba-dist/ROOT/`.
 A root may hold one Haskell blob and one TypeScript blob, giving a server
 and the page it serves in one directory: see `examples/graph`.
 
-A root named like a hash prefix (four hex characters) cannot be compiled,
-since its directory would clash.
+A root whose name starts with `_` cannot be compiled: that marks the
+hash-prefix directories next to it.
 
 ### Exporting and importing cells
 

@@ -52,9 +52,10 @@ compilerFor = \case
   "text/typescript" -> Just Tsc
   _ -> Nothing
 
--- | @\<dist\>/\<first 4 hash chars\>/\<hash\>@.
+-- | @\<dist\>/_\<first 4 hash chars\>/\<hash\>@. The underscore keeps
+-- these directories apart from the roots' ('checkRootName').
 blobDistDir :: FilePath -> Hash -> FilePath
-blobDistDir dist (Hash h) = dist </> T.unpack (T.take 4 h) </> T.unpack h
+blobDistDir dist (Hash h) = dist </> ('_' : T.unpack (T.take 4 h)) </> T.unpack h
 
 -- | Remove a blob's dist directory (and its prefix directory, if now empty).
 removeBlobDist :: FilePath -> Hash -> IO ()
@@ -192,8 +193,8 @@ checkRootName name
       Left ("root name cannot be used as a directory name (use letters, digits, - _ .): " <> name)
   | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "main.ts", "main.js", "main.d.ts", "bundle.js", "bundle.css", "index.html", "node_modules", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
       Left ("root name clashes with a file in its own directory: " <> name)
-  | T.length name == 4 && T.all isHexChar name =
-      Left ("root name clashes with the hash-prefix directories in the dist directory: " <> name)
+  | "_" `T.isPrefixOf` name =
+      Left ("root name must not start with _, which marks the hash-prefix directories in the dist directory: " <> name)
   | otherwise = Right ()
   where
     ok ch = isAlphaNum ch || ch `elem` ("-_." :: String)

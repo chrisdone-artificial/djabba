@@ -6,7 +6,8 @@ import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Encode.Pretty qualified as AP
 import Data.ByteString.Lazy.Char8 qualified as BL
-import Data.List (nub)
+import Data.Aeson.Key qualified as K
+import Data.List (intercalate, nub)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -35,6 +36,7 @@ data Command
   = HostMcp
   | HermeticMcp Text
   | Call Text (Maybe String)
+  | Run Text A.Object
   | Tools
   | Audit (Maybe Int)
   | Compile Text
@@ -45,7 +47,9 @@ data Command
 
 main :: IO ()
 main = do
-  (g, cmd) <- execParser (info (((,) <$> globalP <*> commandP) <**> helper) (fullDesc <> header "djabba"))
+  -- The tools' names and schemas do not depend on the environment.
+  let specs = hostTools (Env (error "no db") (error "no runner") (error "no build") "djabba.yaml" "cli" (\_ -> pure ()))
+  (g, cmd) <- execParser (info (((,) <$> globalP <*> commandP specs) <**> helper) (fullDesc <> header "djabba"))
   dbPath <- maybe (maybe "djabba.db" id <$> lookupEnv "DJABBA_DB") pure (gDb g)
   dist <- makeAbsolute =<< maybe (maybe (takeDirectory dbPath </> "djabba-dist") id <$> lookupEnv "DJABBA_DIST") pure (gDist g)
   envPkgs <- maybe [] (T.words . T.pack) <$> lookupEnv "DJABBA_GHC_PACKAGES"
@@ -70,6 +74,7 @@ main = do
       Export path -> runTool env {envActor = "cli"} "export" (pathArg path)
       Import path -> runTool env {envActor = "cli"} "import" (pathArg path)
       Lock path -> runTool env {envActor = "cli"} "lock" (pathArg path)
+      Run name args -> runTool env {envActor = "cli"} name args
       Call name margs -> do
         args <- case margs of
           Nothing -> pure mempty
@@ -114,8 +119,40 @@ inferiorP =
     <*> many (strOption (long "pass-env" <> metavar "VAR" <> help "Also pass this environment variable to inferior agents"))
     <*> optional (strOption (long "log-dir" <> metavar "DIR" <> help "Keep each inferior run's prompt/stdout/stderr here"))
 
-commandP :: Parser Command
-commandP =
+-- | A command for a host tool, named like the tool with hyphens, with one
+-- option per argument in the tool's schema: a string or integer is
+-- @--arg VALUE@, a boolean is a flag, a list repeats the option and a map
+-- repeats it as @--arg KEY=VALUE@.
+toolCommand :: Tool -> Mod CommandFields Command
+toolCommand t =
+  command (T.unpack (hyphens (toolName t))) $
+    info (Run (toolName t) . KM.fromList . concat <$> traverse argP props) (progDesc (T.unpack (toolDescription t)))
+  where
+    hyphens = T.replace "_" "-"
+    field k = \case A.Object o -> KM.lookup k o; _ -> Nothing
+    props = maybe [] (\case A.Object o -> KM.toList o; _ -> []) (field "properties" (toolSchema t))
+    required = [r | Just (A.Array rs) <- [field "required" (toolSchema t)], A.String r <- foldr (:) [] rs]
+    argP (k, spec) =
+      let name = K.toText k
+          str f = case field f spec of Just (A.String s) -> T.unpack s; _ -> ""
+          choices = [T.unpack c | Just (A.Array cs) <- [field "enum" spec], A.String c <- foldr (:) [] cs]
+          desc = str "description" <> (if null choices then "" else " (" <> intercalate ", " choices <> ")")
+          opt :: Mod OptionFields a
+          opt = long (T.unpack (hyphens name)) <> help desc
+          one p = if name `elem` required then (\v -> [(k, v)]) <$> p else maybe [] (\v -> [(k, v)]) <$> optional p
+          some' f p = (\vs -> [(k, f vs) | not (null vs)]) <$> many p
+          pair s = case break (== '=') s of
+            (a, '=' : b) | not (null a) -> Right (K.fromString a, A.toJSON b)
+            _ -> Left ("expected KEY=VALUE, not " <> s)
+       in case str "type" of
+            "boolean" -> (\b -> [(k, A.Bool True) | b]) <$> switch (long (T.unpack (hyphens name)) <> help desc)
+            "integer" -> one (A.toJSON <$> option (auto :: ReadM Integer) (opt <> metavar "N"))
+            "array" -> some' A.toJSON (strOption (opt <> metavar "VALUE") :: Parser String)
+            "object" -> some' (A.Object . KM.fromList) (option (eitherReader pair) (opt <> metavar "KEY=VALUE"))
+            _ -> one (A.toJSON <$> (strOption (opt <> metavar "VALUE") :: Parser String))
+
+commandP :: [Tool] -> Parser Command
+commandP specs =
   hsubparser
     ( command "host-mcp" (info (pure HostMcp) (progDesc "Serve the host MCP on stdio (for humans)"))
         <> command
@@ -164,6 +201,8 @@ commandP =
               (progDesc "Rewrite the lock file: the output hash of every realized cell, keyed by UUID")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
+        -- Every host tool, but for the four that have a command above.
+        <> foldMap toolCommand [t | t <- specs, toolName t `notElem` ["export", "import", "lock", "realize_root"]]
         <> command
           "audit"
           ( info

@@ -244,7 +244,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
 
   -- Realization compiled both blobs under the dist directory.
   let dist = dir </> "dist"
-      distFile h ext = dist </> T.unpack (T.take 4 (unHash h)) </> T.unpack (unHash h) </> ("M_" <> T.unpack (unHash h) <> ext)
+      distFile h ext = dist </> ('_' : T.unpack (T.take 4 (unHash h))) </> T.unpack (unHash h) </> ("M_" <> T.unpack (unHash h) <> ext)
   compiled <- mapM doesFileExist [distFile h ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]]
   check f "dist has .hs/.hi/.o per blob" (and compiled)
 
@@ -259,7 +259,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "ill-typed cell has no output" (isNothing (cellBlob bc))
   brokenStored <- blobExists conn brokenHash
   check f "ill-typed blob not stored" (not brokenStored)
-  brokenDir <- doesDirectoryExist (dist </> T.unpack (T.take 4 (unHash brokenHash)) </> T.unpack (unHash brokenHash))
+  brokenDir <- doesDirectoryExist (dist </> ('_' : T.unpack (T.take 4 (unHash brokenHash))) </> T.unpack (unHash brokenHash))
   check f "ill-typed blob leaves no dist directory" (not brokenDir)
   tokB <- createSession conn "test" broken
   let submitB src = toolRun (head [t | t <- hermeticTools conn build tokB, toolName t == "submit"]) (KM.fromList [("source", String src)])
@@ -370,10 +370,10 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f ("compiled executable runs: " <> show ran) (either (const False) ("hi T {name = \"Ada\", age = 36}" `T.isInfixOf`) (fmap T.pack ran))
   Right _ <- hostCall env "delete_root" ["name" .= ("hs-prog" :: Text)]
   Right _ <- hostCall env "delete_cell" ["uuid" .= mainCell]
-  Right _ <- hostCall env "set_root" ["name" .= ("beef" :: Text), "cells" .= [greet]]
-  clash <- hostCall env "compile_root" ["name" .= ("beef" :: Text)]
-  check f "compile_root refuses a name like a hash prefix" (isLeft' clash)
-  Right _ <- hostCall env "delete_root" ["name" .= ("beef" :: Text)]
+  Right _ <- hostCall env "set_root" ["name" .= ("_beef" :: Text), "cells" .= [greet]]
+  clash <- hostCall env "compile_root" ["name" .= ("_beef" :: Text)]
+  check f "compile_root refuses a name starting with _" (isLeft' clash)
+  Right _ <- hostCall env "delete_root" ["name" .= ("_beef" :: Text)]
 
   -- Updating Person unlinks Person's and greet's outputs.
   Right upd <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("A person with a name." :: Text)]
