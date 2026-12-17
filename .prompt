@@ -94,7 +94,7 @@ enable GHC parallelism via -j. similar story for TypeScript where viable
 
 the `compile_root` command will create, for Haskell, a `Main.hs` file
 which imports the root hash from the right module, and sets main =
-M_foo.x, and builds a binary called the name of the root. ghc should be given -i for each module to reference all the source files.
+M_foo.x, and builds a binary called the name of the root. ghc should be given -i for each module to reference all the source files.  and compile_root should refuse to build if the cell it points to disagrees on the hash.
 
 for TypeScript, it will create a main entry point for an SPA app  as a .js file and an index.html file that simply loads up the script
 
@@ -109,3 +109,8 @@ import, which do the obvious things
 when anything is realised, update a djabba.lock.yaml file, which is
 like djabba.yaml but only contains UUIDs and hashes. add a 'lock'
 command to update the lock file
+
+and let's add a command (both cli and host mcp) that realises all
+nodes up to a root one by one, and on success repoints the root's
+cell/blobs appropriately. in the cli mode, prints the realising output
+progress
