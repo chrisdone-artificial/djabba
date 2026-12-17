@@ -1,0 +1,82 @@
+make a haskell project in this directory with a nix flake and direnv
+
+put github:sadjow/claude-code-nix into the nix flake so that `claude'
+binary is available.
+
+the project is called djabba. it:
+
+* maintains a SQLite database of cells and blobs.
+* manages inferior (as in inferior lisp terminology) agent processes when it needs to.
+* implements a hermetic mcp for use only by the inferior agent process.
+* implements a host mcp, for use by humans to direct it.
+
+the database is thus:
+
+* a cell: a dynamic thing, generated, which has a UUID and references other UUIDs. it has a name, description, a content-type
+  * attributes: these attributes will be content-type specific things, like type-signature (for haskell/typescript), property tests.
+  * the description and attributes reference other cells by UUID in a content-type specific way.
+     * the description can reference other things merely by the UUIDv4 syntax as-is.
+     * haskell will use module syntax, each cell will be in its own module. M_UUID where UUID is underscored UUIDv4.
+       * values will be module M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.x
+       * types will be module M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.T
+     * typescript will do the same.
+     * css will just use a prefix.
+* a blob: a static, unchanging thing which has a hash sha256 and reference other blobs in a merkle tree.
+* a root: set of one or more hashes of blobs which form a merkle tree/forest. they have a name like 'hs-main' or 'ts-main'
+* a audit: a complete plain text log of every change that has been made in the system.
+
+content types for the cells will be:
+
+* haskell-value
+* haskell-type
+* typescript-value
+* typescript-type
+* css-decl
+
+they will contain a single declaration for the particular programming
+language in question, if a programming language.
+
+a blob can be:
+
+* the generated output from a cell.
+* otherwise, they might be opaque blobs like PNG images or whatever.
+
+there can be many-to-many relationships linking cell to blob, and root to cell.
+
+roots are like git or nix roots, and are managed by the host mcp, not accessible to the hermetic mcp.
+
+the tool needs to be able to execute claude code in a locked down way, so that:
+
+1. its context window is tightly controlled in a whitelist sense.
+2. it doesn't have filesystem read access except where explicitly granted.
+3. its input will be a file consisting of a prompt
+4. it will be granted one-off access to an mcp specified for that one invocation
+5. the mcp it has access to will be djabba's hermetic mcp, designed specifically to provide comms with the inferior agent
+
+realization of a cell will result in a blob, and it will generate code
+based on the metadata about the cells (content-type, name,
+description, kind (value/type)), but references to other cells in the metadata as UUIDs should be translated to hashes of blobs. E.g.
+
+M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.T
+M_e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.T
+
+or
+
+M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.x
+M_e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.x
+
+the hermetic mcp will provide:
+
+* a way to query metadata about the thing it has been prompted to implement
+* to lookup other cells by UUID or hash
+* to get full metadata about those cells
+
+the host mcp will provide:
+
+* a way to define a new cell
+* a way to modify an existing cell
+* a way to get metadata about a cell
+* a fast way to produce the topological graph for a cell
+* ability to delete and set new roots
+
+when a cell is updated, the hash it points to should be removed
