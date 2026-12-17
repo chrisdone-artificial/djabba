@@ -190,7 +190,7 @@ checkRootName :: Text -> Either Text ()
 checkRootName name
   | T.null name || T.all (== '.') name || not (T.all ok name) =
       Left ("root name cannot be used as a directory name (use letters, digits, - _ .): " <> name)
-  | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "main.ts", "main.js", "main.d.ts", "bundle.js", "index.html", "node_modules", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
+  | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "main.ts", "main.js", "main.d.ts", "bundle.js", "bundle.css", "index.html", "node_modules", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
       Left ("root name clashes with a file in its own directory: " <> name)
   | T.length name == 4 && T.all isHexChar name =
       Left ("root name clashes with the hash-prefix directories in the dist directory: " <> name)
@@ -280,6 +280,7 @@ compileRoot conn actor build root = runExceptT $ do
       Missing -> throwE "tsc was not found on PATH; it is needed to compile TypeScript modules"
     liftIO $ do
       removePathForcibly (dir </> "bundle.js")
+      removePathForcibly (dir </> "bundle.css")
       -- Browsers load modules by URL, so the imports need their extension.
       let mods = [T.pack (stem f) | f <- tsFiles]
           withExt js = foldr (\m -> T.replace ("\"./" <> m <> "\"") ("\"./" <> m <> ".js\"")) js mods
@@ -295,18 +296,23 @@ compileRoot conn actor build root = runExceptT $ do
         Missing -> pure False
     liftIO $ do
       let script = if bundled then "bundle.js" else "main.js" :: Text
+      -- esbuild writes the stylesheets the modules import next to the bundle.
+      styled <- doesFileExist (dir </> "bundle.css")
       writeText (dir </> "index.html") $
-        T.unlines
-          [ "<!doctype html>"
-          , "<html>"
-          , "  <head>"
-          , "    <meta charset=\"utf-8\">"
-          , "    <title>" <> rootName root <> "</title>"
-          , "  </head>"
-          , "  <body>"
-          , "    <script type=\"module\" src=\"./" <> script <> "\"></script>"
-          , "  </body>"
-          , "</html>"
+        T.unlines . concat $
+          [ [ "<!doctype html>"
+            , "<html>"
+            , "  <head>"
+            , "    <meta charset=\"utf-8\">"
+            , "    <title>" <> rootName root <> "</title>"
+            ]
+          , ["    <link rel=\"stylesheet\" href=\"./bundle.css\">" | styled]
+          , [ "  </head>"
+            , "  <body>"
+            , "    <script type=\"module\" src=\"./" <> script <> "\"></script>"
+            , "  </body>"
+            , "</html>"
+            ]
           ]
   liftIO (audit conn actor ("compile root " <> rootName root <> " to " <> T.pack dir))
   pure $

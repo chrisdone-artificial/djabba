@@ -167,7 +167,9 @@ what is new.
   `main.js`, the modules and the npm packages they import into
   `bundle.js`. An `index.html` is written that loads `bundle.js` as a
   module script, or `main.js` when there is no bundle (then the page only
-  works if no cell imports an npm package). Serve the directory over HTTP:
+  works if no cell imports an npm package). If the modules import
+  stylesheets (`import "pkg/style.css"`), esbuild writes them to
+  `bundle.css` and `index.html` links it. Serve the directory over HTTP:
   browsers do not load module scripts from `file://`.
 
 A root may hold one Haskell blob and one TypeScript blob, giving a server
