@@ -1,0 +1,240 @@
+19a5e12a-57e0-41a3-8f03-7d492e3c28fb:
+  name: shorten
+  content_type: typescript-value
+  description: Shorten text to at most `length` characters, ending it with an ellipsis
+    character when something was cut off.
+  attributes:
+    type-signature: '(text: string, length: number) => string'
+4be3da78-ebd1-4c8c-9a12-e4a42760fc0e:
+  name: graphJson
+  content_type: haskell-value
+  description: 'Describe every root of a djabba database, and every blob reachable
+    from a root, as JSON. Uses 893610c4-ac1e-4082-b65d-7659addd530b to find the reachable
+    blobs. "nodes" has one entry for each reachable blob; its "cell" is the cell whose
+    output the blob is (the first by name if there are several), or null. "edges"
+    has the blob_refs rows between reachable blobs. Roots are ordered by name. Do
+    not select the blobs'' content. Decode the cells'' attributes column from its
+    JSON text. The JSON has this shape: {"roots": [{"name": string, "blobs": [hash]}],
+    "nodes": [{"hash": string, "media_type": string, "size": number, "cell": null
+    or {"uuid": string, "name": string, "content_type": string, "description": string,
+    "attributes": {string: string}}}], "edges": [{"parent": hash, "child": hash}]}.
+    The database is a djabba SQLite database with these tables: blobs(hash TEXT PRIMARY
+    KEY, media_type TEXT, content BLOB, size INTEGER); blob_refs(parent_hash TEXT,
+    child_hash TEXT), the edges between blobs; cells(uuid TEXT PRIMARY KEY, name TEXT,
+    description TEXT, content_type TEXT, attributes TEXT), where attributes is a JSON
+    object of string to string; cell_blobs(cell_uuid TEXT, blob_hash TEXT, role TEXT),
+    where role ''output'' marks the blob that is the cell''s current output; roots(name
+    TEXT PRIMARY KEY); root_blobs(root_name TEXT, blob_hash TEXT).'
+  attributes:
+    type-signature: Database.SQLite.Simple.Connection -> IO Data.Aeson.Value
+50bd0707-26ab-46b5-87c3-2f208e8166c1:
+  name: fetchGraph
+  content_type: typescript-value
+  description: Fetch the graph (7c9f785e-0c18-4258-a782-8f33a128b382) from the relative
+    URL "api/graph" and parse it as JSON. Reject with an Error naming the HTTP status
+    if the response is not ok.
+  attributes:
+    type-signature: () => Promise<M_7c9f785e_0c18_4258_a782_8f33a128b382.T>
+5201580d-8d3f-4ac9-9f62-cacc0903a9d8:
+  name: staticResponse
+  content_type: haskell-value
+  description: Serve a file from a directory, for a wai application. The arguments
+    are the directory and the request's path segments. No segments means index.html.
+    Answer 404 with a short plain text body if any segment is empty, starts with a
+    dot or contains a slash or backslash, or if the file does not exist. Otherwise
+    answer 200 with the file's bytes and the Content-Type given by f1e3daac-bb75-4c44-94bb-f7d04e1a2fef.
+  attributes:
+    type-signature: FilePath -> [Data.Text.Text] -> IO Network.Wai.Response
+5505d9ef-ee1b-4177-a0f5-34a715c8d0b6:
+  name: blobText
+  content_type: haskell-value
+  description: 'The content of the blob with the given hash, as text to show to a
+    person, or Nothing if there is no such blob. If the blob''s media_type starts
+    with "text/" or is "application/json", decode its content leniently as UTF-8.
+    Otherwise return a one-line note saying it is binary, with its media type and
+    size in bytes. The database is a djabba SQLite database with these tables: blobs(hash
+    TEXT PRIMARY KEY, media_type TEXT, content BLOB, size INTEGER); blob_refs(parent_hash
+    TEXT, child_hash TEXT), the edges between blobs; cells(uuid TEXT PRIMARY KEY,
+    name TEXT, description TEXT, content_type TEXT, attributes TEXT), where attributes
+    is a JSON object of string to string; cell_blobs(cell_uuid TEXT, blob_hash TEXT,
+    role TEXT), where role ''output'' marks the blob that is the cell''s current output;
+    roots(name TEXT PRIMARY KEY); root_blobs(root_name TEXT, blob_hash TEXT).'
+  attributes:
+    type-signature: Database.SQLite.Simple.Connection -> Data.Text.Text -> IO (Maybe
+      Data.Text.Text)
+5ef0a01b-917f-4288-a4b3-7310ffe58ea4:
+  name: SourceViewer
+  content_type: typescript-value
+  description: 'A React function component: a modal dialog showing the plain text
+    source of a blob. It fetches the relative URL "api/blob/" + hash as text when
+    it appears or the hash changes, and shows "Loading…" until then, or the error.
+    It covers the window with a dimmed backdrop; the dialog is centred, at most 900px
+    wide and 80% of the window high, with a header holding the full hash and a Close
+    button, and the source in a scrolling <pre> in a monospace font, not wrapped.
+    Clicking the backdrop or pressing Escape calls onClose; clicking inside the dialog
+    does not. This is a .ts file, not .tsx: do not write JSX, call React.createElement.
+    Import React with `import * as React from "react";`. Style with inline style objects
+    only (there is no stylesheet); use a system sans-serif font for text and a monospace
+    font for hashes, UUIDs and code.'
+  attributes:
+    type-signature: '(props: { hash: string; onClose: () => void }) => React.ReactElement'
+6d3c74fb-1ebe-40fe-88f7-4f0adadb7961:
+  name: App
+  content_type: typescript-value
+  description: 'The React function component for the whole graph viewer page. It loads
+    the graph with 50bd0707-26ab-46b5-87c3-2f208e8166c1 when it mounts. A header bar
+    across the top shows the title "djabba graph", how many roots and blobs there
+    are, and a Reload button that fetches again. Below it is an area filling the rest
+    of the window (flex: 1, min-height 0, position relative, overflow hidden) on a
+    light grey background; the ede1e10d-275d-45fa-a859-2ed11e41c8f5 fills that area
+    exactly (it sizes itself to 100% of its parent, and pans and zooms by itself,
+    so do not pad or scroll it); while loading it shows "Loading…" there, on failure
+    the error message, and if there are no roots a note saying the database has no
+    roots. Clicking a hash opens a 5ef0a01b-917f-4288-a4b3-7310ffe58ea4 for that blob,
+    which closes again via its onClose. This is a .ts file, not .tsx: do not write
+    JSX, call React.createElement. Import React with `import * as React from "react";`.
+    Style with inline style objects only (there is no stylesheet); use a system sans-serif
+    font for text and a monospace font for hashes, UUIDs and code.'
+  attributes:
+    type-signature: () => React.ReactElement
+70edbb78-da66-4be4-8a81-cea8dca62a69:
+  name: main
+  content_type: haskell-value
+  description: The graph viewer's server program. Parse the program's arguments with
+    becc1c3e-4501-4362-b8c7-4fa4c01b668e; on Left, print the message to stderr and
+    exit with failure. Otherwise print "http://HOST:PORT/" to stdout, flush it, and
+    serve 78b6586f-ae15-4361-ac3a-f45457c9b4da with warp on the configured host and
+    port (use Network.Wai.Handler.Warp.runSettings with setHost and setPort).
+  attributes:
+    type-signature: IO ()
+74241649-7db2-4511-bad1-feb602a6e2bb:
+  name: GraphNode
+  content_type: typescript-type
+  description: 'One blob in the graph the server sends: an object type with hash:
+    string, media_type: string, size: number (bytes) and cell, which is null or the
+    cell whose output the blob is: { uuid: string; name: string; content_type: string;
+    description: string; attributes: Record<string, string> }.'
+  attributes: {}
+78b6586f-ae15-4361-ac3a-f45457c9b4da:
+  name: app
+  content_type: haskell-value
+  description: 'The wai application of the graph viewer, for the configuration 953b45e8-782a-4cf8-b55c-176bd0b65645.
+    GET /api/graph answers with the JSON of 4be3da78-ebd1-4c8c-9a12-e4a42760fc0e (Content-Type
+    application/json). GET /api/blob/HASH answers with the text of 5505d9ef-ee1b-4177-a0f5-34a715c8d0b6
+    as text/plain; charset=utf-8, or 404 if there is no such blob. Any other GET is
+    answered by 5201580d-8d3f-4ac9-9f62-cacc0903a9d8 from the configured static directory.
+    Other methods get 405. Open the configured database afresh for each request that
+    needs it (withConnection), so that changes to the database show on the next request.
+    Send Cache-Control: no-store with the API answers.'
+  attributes:
+    type-signature: M_953b45e8_782a_4cf8_b55c_176bd0b65645.T -> Network.Wai.Application
+7c9f785e-0c18-4258-a782-8f33a128b382:
+  name: Graph
+  content_type: typescript-type
+  description: 'What GET api/graph answers with: an object type with roots: Array<{
+    name: string; blobs: string[] }> (blobs are the hashes the root holds), nodes:
+    an array of 74241649-7db2-4511-bad1-feb602a6e2bb (every blob reachable from a
+    root) and edges: Array<{ parent: string; child: string }> (hashes).'
+  attributes: {}
+893610c4-ac1e-4082-b65d-7659addd530b:
+  name: reachable
+  content_type: haskell-value
+  description: 'Given blob hashes, return those hashes and the hashes of all their
+    descendants, each exactly once, by following blob_refs from parent to child until
+    nothing new is found. Uses sqlite-simple. The database is a djabba SQLite database
+    with these tables: blobs(hash TEXT PRIMARY KEY, media_type TEXT, content BLOB,
+    size INTEGER); blob_refs(parent_hash TEXT, child_hash TEXT), the edges between
+    blobs; cells(uuid TEXT PRIMARY KEY, name TEXT, description TEXT, content_type
+    TEXT, attributes TEXT), where attributes is a JSON object of string to string;
+    cell_blobs(cell_uuid TEXT, blob_hash TEXT, role TEXT), where role ''output'' marks
+    the blob that is the cell''s current output; roots(name TEXT PRIMARY KEY); root_blobs(root_name
+    TEXT, blob_hash TEXT).'
+  attributes:
+    type-signature: Database.SQLite.Simple.Connection -> [Data.Text.Text] -> IO [Data.Text.Text]
+953b45e8-782a-4cf8-b55c-176bd0b65645:
+  name: Config
+  content_type: haskell-type
+  description: 'The server''s configuration, a record type T with one constructor
+    named Config and the fields dbPath :: FilePath (the djabba database to show),
+    staticDir :: FilePath (the directory holding index.html and its scripts), host
+    :: String (the address to listen on) and port :: Int. Derive Show.'
+  attributes: {}
+990f6e29-16c1-456d-8df1-2155eacd0e6a:
+  name: NodeCard
+  content_type: typescript-value
+  description: 'A React function component showing one blob (74241649-7db2-4511-bad1-feb602a6e2bb)
+    as a card that fills its parent (width and height 100%, box-sizing border-box,
+    overflow hidden), with a white background, a thin border, rounded corners and
+    a little padding. From the top: the cell''s name in bold with its content type
+    as a small coloured badge beside it (a different colour for haskell-value, haskell-type,
+    typescript-value, typescript-type and css-decl); a line with the cell''s UUID
+    shortened to 8 characters with 19a5e12a-57e0-41a3-8f03-7d492e3c28fb and the blob''s
+    hash shortened to 12 characters (the full values as title tooltips), where the
+    hash is a link-styled button that calls onViewSource(node.hash); the description,
+    clamped to three lines, with the full text as its tooltip; then the attributes
+    as a list of key and value, which takes the remaining height and scrolls if it
+    overflows. If node.cell is null, show the media type in place of the name and
+    "no cell" in place of the UUID. This is a .ts file, not .tsx: do not write JSX,
+    call React.createElement. Import React with `import * as React from "react";`.
+    Style with inline style objects only (there is no stylesheet); use a system sans-serif
+    font for text and a monospace font for hashes, UUIDs and code.'
+  attributes:
+    type-signature: '(props: { node: M_74241649_7db2_4511_bad1_feb602a6e2bb.T; onViewSource:
+      (hash: string) => void }) => React.ReactElement'
+a200707f-dd23-4c06-a8f1-20b7a28ef22b:
+  name: mainTs
+  content_type: typescript-value
+  description: 'Start the graph viewer page: set the document title to "djabba graph",
+    remove the body''s margin, append a new div to document.body, and render 6d3c74fb-1ebe-40fe-88f7-4f0adadb7961
+    into it with createRoot from "react-dom/client" (using React.createElement, no
+    JSX; import React with `import * as React from "react";`).'
+  attributes:
+    type-signature: () => void
+becc1c3e-4501-4362-b8c7-4fa4c01b668e:
+  name: parseArgs
+  content_type: haskell-value
+  description: Parse the command line arguments DB STATIC_DIR [PORT] [HOST] into the
+    configuration 953b45e8-782a-4cf8-b55c-176bd0b65645. PORT defaults to 8080 and
+    HOST to "127.0.0.1". With too few or too many arguments, or a PORT that is not
+    a number, return Left with a one-line usage message.
+  attributes:
+    type-signature: '[String] -> Either String M_953b45e8_782a_4cf8_b55c_176bd0b65645.T'
+ede1e10d-275d-45fa-a859-2ed11e41c8f5:
+  name: GraphView
+  content_type: typescript-value
+  description: 'A React function component drawing a graph (7c9f785e-0c18-4258-a782-8f33a128b382)
+    with React Flow: the npm package "@xyflow/react" (version 13; import { ReactFlow,
+    Background, Controls, Handle, Position, MarkerType, ... } from it), whose stylesheet
+    must be imported for its side effect with `import "@xyflow/react/dist/style.css";`.
+    Do not write a layout algorithm: compute the node positions with the npm package
+    "@dagrejs/dagre" (`import dagre from "@dagrejs/dagre";`, a dagre.graphlib.Graph
+    with rankdir "TB", nodesep 40 and ranksep 70; dagre gives node centres, React
+    Flow wants top left corners). There is one node per root, with id "root:" + its
+    name, 300 wide and 36 high, and one node per blob, with its hash as id, 300 wide
+    and 210 high. There is an edge from each root to each blob it holds and from each
+    parent blob to each child, drawn in grey with a closed arrowhead at the child;
+    skip edges whose ends are not nodes. Use two custom node types, declared once
+    at module level so their identity is stable: "root" shows the root''s name centred
+    in bold white text on a dark rounded pill, with a source Handle at the bottom;
+    "blob" is a div of the node''s size holding a 990f6e29-16c1-456d-8df1-2155eacd0e6a
+    for that blob (pass the GraphNode and onViewSource to it through the node''s data),
+    with a target Handle at the top and a source Handle at the bottom, and the class
+    names "nodrag nowheel" so that its button and scrolling work. Make the handles
+    invisible. The component returns a div with width and height 100% containing the
+    ReactFlow, with fitView, minZoom 0.1, nodes draggable but not connectable, a Background
+    and Controls. Recompute the nodes and edges when the graph prop changes. This
+    is a .ts file, not .tsx: do not write JSX, call React.createElement. Import React
+    with `import * as React from "react";`. Style with inline style objects only (there
+    is no stylesheet); use a system sans-serif font for text and a monospace font
+    for hashes, UUIDs and code.'
+  attributes:
+    type-signature: '(props: { graph: M_7c9f785e_0c18_4258_a782_8f33a128b382.T; onViewSource:
+      (hash: string) => void }) => React.ReactElement'
+f1e3daac-bb75-4c44-94bb-f7d04e1a2fef:
+  name: mimeType
+  content_type: haskell-value
+  description: 'The Content-Type header value for a file, chosen by its extension:
+    .html, .js, .css, .json, .svg and .png get their usual types (with charset=utf-8
+    for the text ones) and anything else gets application/octet-stream.'
+  attributes:
+    type-signature: FilePath -> Data.ByteString.ByteString

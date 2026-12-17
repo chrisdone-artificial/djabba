@@ -1,0 +1,15 @@
+{
+  "name": "djabba-graph-example",
+  "private": true,
+  "description": "npm packages the TypeScript cells of this example import. tsc and esbuild find them in node_modules.",
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
+    "@xyflow/react": "^13.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
+  }
+}

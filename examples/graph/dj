@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# djabba, pointed at this example's database, with the packages its
+# Haskell cells import. Run it inside the repository's dev shell.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+djabba=${DJABBA:-$(cd "$here/../.." && cabal list-bin djabba)}
+export DJABBA_GHC_PACKAGES="warp wai http-types sqlite-simple aeson text bytestring containers directory filepath"
+exec "$djabba" --db "$here/djabba.db" "$@"
