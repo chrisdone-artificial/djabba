@@ -96,4 +96,6 @@ the `compile_root` command will create, for Haskell, a `Main.hs` file
 which imports the root hash from the right module, and sets main =
 M_foo.x, and builds a binary called the name of the root.
 
- for TypeScript, it will create a main entry point for an SPA app  as a .js file and an index.html file that simply loads up the script
+for TypeScript, it will create a main entry point for an SPA app  as a .js file and an index.html file that simply loads up the script
+
+in the directory examples/graph, make a new djabba db. implement a simple SPA web app using djabba, haskell backend, react typescript frontend, that can take any djabba database as its input and render its root(s) as a graph, with the (truncated) uuid, name, content type, description, (truncated) hash, attributes in each node. and a clickable link that pops up a a plaintext source code viewer of the blob. then start the server looking at its own djabba db and give me a browser link to view it.
