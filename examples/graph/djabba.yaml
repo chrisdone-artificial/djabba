@@ -235,6 +235,6 @@ f1e3daac-bb75-4c44-94bb-f7d04e1a2fef:
   content_type: haskell-value
   description: 'The Content-Type header value for a file, chosen by its extension:
     .html, .js, .css, .json, .svg and .png get their usual types (with charset=utf-8
-    for the text ones) and anything else gets application/octet-stream.'
+    for the text ones) and anything else gets text/plain.'
   attributes:
     type-signature: FilePath -> Data.ByteString.ByteString
