@@ -146,11 +146,15 @@ missing is compiled first.
 ### Compiling a root
 
 `djabba compile ROOT` (the `compile_root` tool) writes the root's blobs
-and all their descendants into `djabba-dist/ROOT/` and compiles them there:
-the Haskell modules with `ghc --make -j` (leaving `.hi` and `.o` files),
-the TypeScript modules with `tsc` (leaving `.js` and `.d.ts` files). Files
-that have not changed are left alone, so a second compile only does what is
-new. Nothing is linked: no module is a `Main`.
+and all their descendants into `djabba-dist/ROOT/` and compiles them there.
+Files that have not changed are left alone, so a second compile only does
+what is new.
+
+* Haskell: a `Main.hs` is generated that imports the module of the root's
+  blob and sets `main = M_<hash>.x`. `ghc --make -j` then builds the
+  executable `djabba-dist/ROOT/ROOT`. The root must hold exactly one Haskell
+  blob, and its `x` must be an `IO` action.
+* TypeScript: `tsc` leaves `.js` and `.d.ts` files.
 
 A root named like a hash prefix (four hex characters) cannot be compiled,
 since its directory would clash.

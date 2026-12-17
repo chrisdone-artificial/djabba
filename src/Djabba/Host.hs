@@ -305,8 +305,9 @@ hostTools env@Env {envConn = conn, envActor = actor, envDist = dist} =
       { toolName = "compile_root"
       , toolDescription =
           "Compile a root: write its blobs and all their descendants into <dist>/<root name>/ and \
-          \compile the Haskell modules there with `ghc --make -j` (.hi and .o files) and the \
-          \TypeScript modules with `tsc` (.js and .d.ts files)."
+          \compile them there. Haskell: generates a Main.hs whose main is the `x` of the root's \
+          \Haskell blob (exactly one, an IO action) and builds an executable named after the root \
+          \with `ghc --make -j`. TypeScript: `tsc` (.js and .d.ts files)."
       , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
       , toolRun = \a -> either (pure . Left) id $ do
           name <- reqArg "name" a

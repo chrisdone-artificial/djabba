@@ -82,4 +82,5 @@ test-suite djabba-test
     filepath,
     aeson,
     directory,
+    process,
     vector,

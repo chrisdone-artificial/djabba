@@ -32,6 +32,7 @@ import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, list
 import System.Exit
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import System.Process (readProcess)
 
 --------------------------------------------------------------------------------
 -- Tiny harness
@@ -133,7 +134,15 @@ fakeAgent conn dist counter sources token prompt = do
           , Just (String r) <- KM.lookup "reference_as" d ->
               r
         _ -> "NO_DEP"
-      src = T.replace "{dep}" depRef (Map.findWithDefault "" name sources)
+      -- {dep}: the first direct dependency. M_PERSON: the first transitive one.
+      transRef = case task of
+        Object o
+          | Just (Array ds) <- KM.lookup "transitive_dependencies" o
+          , Just (Object d) <- ds V.!? 0
+          , Just (String r) <- KM.lookup "reference_as" d ->
+              T.dropEnd 2 r
+        _ -> "NO_DEP"
+      src = T.replace "M_PERSON" transRef (T.replace "{dep}" depRef (Map.findWithDefault "" name sources))
   unless ("# djabba task" `T.isPrefixOf` prompt) (error "prompt missing header")
   r <- call "submit" (KM.fromList [("source", String src)])
   pure (InferiorResult (Just ExitSuccess) (T.pack (show r)) "")
@@ -160,6 +169,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           [ ("Person", "data T = T { name :: String, age :: Int }\n  deriving (Show)")
           , ("greet", "x :: {dep} -> String\nx p = \"hi \" <> show p")
           , ("other", "x :: Int\nx = 42")
+          , ("main", "x :: IO ()\nx = putStrLn ({dep} (M_PERSON.T \"Ada\" 36))")
           , ("broken", "x :: Int\nx = \"not an Int\"")
           , ("TsPerson", "export type T = { name: string };")
           , ("tsGreet", "export const x = (p: {dep}): string => \"hi \" + p.name;")
@@ -313,12 +323,24 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "exported module header" (("module M_" <> unHash gh <> " where") `T.isInfixOf` hs)
   void (pure ex)
 
-  -- Compiling a root.
-  cr <- hostCall env "compile_root" ["name" .= ("hs-main" :: Text)]
+  -- Compiling a root: greet's x is not an IO action, so it cannot be main.
+  notMain <- hostCall env "compile_root" ["name" .= ("hs-main" :: Text)]
+  check f "compile_root refuses a root whose x is not IO" (isLeft' notMain)
+  Right mainV <-
+    hostCall env "define_cell" ["name" .= ("main" :: Text), "description" .= ("Greets Ada using " <> UUID.toText greet :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let mainCell = asUuid (getField "uuid" mainV)
+  rm <- realize env False mainCell
+  check f ("realize main" <> either ((": " <>) . T.unpack) (const "") rm) (not (isLeft' rm))
+  Right _ <- hostCall env "set_root" ["name" .= ("hs-prog" :: Text), "cells" .= [mainCell]]
+  cr <- hostCall env "compile_root" ["name" .= ("hs-prog" :: Text)]
   check f ("compile_root" <> either ((": " <>) . T.unpack) (const "") cr) (not (isLeft' cr))
-  rootFiles <- listDirectory (dist </> "hs-main")
-  check f "compile_root wrote .hs/.hi/.o for both modules" $
-    all (`elem` rootFiles) ["M_" <> T.unpack (unHash h) <> ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]]
+  rootFiles <- listDirectory (dist </> "hs-prog")
+  check f "compile_root wrote .hs/.hi/.o for the modules" $
+    all (`elem` rootFiles) ("Main.hs" : ["M_" <> T.unpack (unHash h) <> ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]])
+  ran <- try (readProcess (dist </> "hs-prog" </> "hs-prog") [] "") :: IO (Either SomeException String)
+  check f ("compiled executable runs: " <> show ran) (either (const False) ("hi T {name = \"Ada\", age = 36}" `T.isInfixOf`) (fmap T.pack ran))
+  Right _ <- hostCall env "delete_root" ["name" .= ("hs-prog" :: Text)]
+  Right _ <- hostCall env "delete_cell" ["uuid" .= mainCell]
   Right _ <- hostCall env "set_root" ["name" .= ("beef" :: Text), "cells" .= [greet]]
   clash <- hostCall env "compile_root" ["name" .= ("beef" :: Text)]
   check f "compile_root refuses a name like a hash prefix" (isLeft' clash)

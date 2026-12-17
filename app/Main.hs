@@ -121,7 +121,7 @@ commandP =
           "compile"
           ( info
               (Compile <$> strArgument (metavar "ROOT" <> help "Root name"))
-              (progDesc "Compile a root's modules into <dist>/ROOT/ (ghc --make -j; tsc)")
+              (progDesc "Compile a root into <dist>/ROOT/: an executable named ROOT for Haskell (ghc --make -j); tsc for TypeScript")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
         <> command

@@ -173,6 +173,8 @@ checkRootName :: Text -> Either Text ()
 checkRootName name
   | T.null name || T.all (== '.') name || not (T.all ok name) =
       Left ("root name cannot be used as a directory name (use letters, digits, - _ .): " <> name)
+  | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
+      Left ("root name clashes with a file in its own directory: " <> name)
   | T.length name == 4 && T.all isHexChar name =
       Left ("root name clashes with the hash-prefix directories in the dist directory: " <> name)
   | otherwise = Right ()
@@ -180,9 +182,13 @@ checkRootName name
     ok ch = isAlphaNum ch || ch `elem` ("-_." :: String)
 
 -- | Compile a root: write its blobs and all their descendants into
--- @\<dist\>/\<root name\>/@ and compile the Haskell modules there with
--- @ghc --make -j@ (leaving @.hi@ and @.o@ files) and the TypeScript modules
--- with @tsc@ (leaving @.js@ and @.d.ts@ files).
+-- @\<dist\>/\<root name\>/@ and compile them there.
+--
+-- Haskell: a @Main.hs@ is generated whose @main@ is the @x@ of the root's
+-- Haskell blob (there must be exactly one, and its @x@ must be an @IO@
+-- action), and @ghc --make -j@ builds an executable named after the root.
+--
+-- TypeScript: @tsc@ leaves @.js@ and @.d.ts@ files.
 compileRoot :: Conn -> Actor -> FilePath -> Root -> IO (Either Text Value)
 compileRoot conn actor dist0 root = runExceptT $ do
   ExceptT (pure (checkRootName (rootName root)))
@@ -207,8 +213,25 @@ compileRoot conn actor dist0 root = runExceptT $ do
           path = dir </> name
       same <- doesFileExist path >>= \e -> if e then (== bytes) <$> BS.readFile path else pure False
       unless same (BS.writeFile path bytes)
-  unless (null hsFiles) $
-    liftIO (run "ghc" (ghcFlags ++ ["--make", "-j", "-i", "-i."] ++ map stem hsFiles) dir) >>= \case
+  -- The program's entry point is the `x` of the root's own Haskell blob.
+  let exe = T.unpack (rootName root)
+      hsRoots = [blobHash b | b <- blobs, blobHash b `elem` rootBlobs root, blobMediaType b == "text/x-haskell"]
+  unless (null hsFiles) $ do
+    entry <- case hsRoots of
+      [h] -> pure ("M_" <> unHash h)
+      [] -> throwE "the root holds no Haskell blob itself, so there is nothing to use as main"
+      hs ->
+        throwE $
+          "the root holds several Haskell blobs, so there is no single main: "
+            <> T.intercalate ", " (map unHash hs)
+    liftIO . BS.writeFile (dir </> "Main.hs") . TE.encodeUtf8 . T.unlines $
+      [ "module Main (main) where"
+      , ""
+      , "import qualified " <> entry
+      , ""
+      , "main = " <> entry <> ".x"
+      ]
+    liftIO (run "ghc" (ghcFlags ++ ["--make", "-j", "-i", "-i.", "-o", exe, "Main.hs"] ++ map stem hsFiles) dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "ghc was not found on PATH"
@@ -224,6 +247,7 @@ compileRoot conn actor dist0 root = runExceptT $ do
     object
       [ "dir" .= dir
       , "haskell_modules" .= length hsFiles
+      , "executable" .= if null hsFiles then Nothing else Just (dir </> exe)
       , "typescript_modules" .= length tsFiles
       , "files" .= [dir </> name | (_, (name, _, _)) <- files]
       ]
