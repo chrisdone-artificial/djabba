@@ -102,6 +102,6 @@ in the directory examples/graph, make a new djabba db. implement a simple SPA we
 
 there should be a cli and mcp command which exports a djabba.yaml file
 of every cell, with the key being the uuid, and properties of a sub
-object being the metadata about the cells. include the hash, but not
+object being the metadata about the cells. exclude the hash and
 the generated code. one command called export and one command called
 import, which do the obvious things
