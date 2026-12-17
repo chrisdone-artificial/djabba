@@ -105,3 +105,7 @@ of every cell, with the key being the uuid, and properties of a sub
 object being the metadata about the cells. exclude the hash and
 the generated code. one command called export and one command called
 import, which do the obvious things
+
+when anything is realised, update a djabba.lock.yaml file, which is
+like djabba.yaml but only contains UUIDs and hashes. add a 'lock'
+command to update the lock file
