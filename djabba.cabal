@@ -1,0 +1,83 @@
+cabal-version:      3.0
+name:               djabba
+version:            0.1.0.0
+synopsis:           Cell/blob store realized by hermetic inferior Claude agents
+license:            NONE
+build-type:         Simple
+
+common shared
+  default-language: GHC2021
+  default-extensions:
+    OverloadedStrings
+    LambdaCase
+    RecordWildCards
+    DerivingStrategies
+    MultiWayIf
+  ghc-options: -Wall -Wno-name-shadowing
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    Djabba.Types
+    Djabba.Refs
+    Djabba.Blob
+    Djabba.DB
+    Djabba.Graph
+    Djabba.Codegen
+    Djabba.MCP
+    Djabba.Inferior
+    Djabba.Realize
+    Djabba.Host
+    Djabba.Hermetic
+    Djabba.Export
+  build-depends:
+    base >=4.16 && <5,
+    aeson,
+    aeson-pretty,
+    base16-bytestring,
+    base64-bytestring,
+    bytestring,
+    containers,
+    cryptohash-sha256,
+    directory,
+    filepath,
+    process,
+    sqlite-simple,
+    temporary,
+    text,
+    time,
+    uuid,
+
+executable djabba
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  ghc-options:      -threaded -rtsopts
+  build-depends:
+    base,
+    djabba,
+    optparse-applicative,
+    text,
+    aeson,
+    aeson-pretty,
+    bytestring,
+    directory,
+    filepath,
+
+test-suite djabba-test
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  build-depends:
+    base,
+    djabba,
+    containers,
+    text,
+    uuid,
+    temporary,
+    filepath,
+    aeson,
+    directory,
+    vector,

@@ -1,0 +1,139 @@
+# djabba
+
+djabba keeps a SQLite store of **cells** (one declaration each) and
+**blobs** (content-addressed, Merkle-linked). It **realizes** cells into
+blobs by running locked-down *inferior* Claude Code agents.
+
+* The **host MCP** (`djabba host-mcp`) is for humans to direct djabba.
+* The **hermetic MCP** (`djabba hermetic-mcp`) is started by djabba, once per
+  inferior agent run, and is the only thing that agent can see.
+
+## Setup
+
+```sh
+direnv allow        # or: nix develop
+cabal build
+cabal test
+nix build           # ./result/bin/djabba (finds the pinned `claude` if none is on PATH)
+```
+
+The dev shell provides GHC, cabal, HLS, sqlite and `claude` (from
+`github:sadjow/claude-code-nix`).
+
+To use the host MCP from your own Claude Code session:
+
+```sh
+claude mcp add djabba -- "$(cabal list-bin djabba)" --db "$PWD/djabba.db" host-mcp
+```
+
+Every host tool can also be called from the shell:
+
+```sh
+djabba tools                                   # list them
+djabba call define_cell '{"name":"Shape","description":"…","content_type":"haskell-type"}'
+djabba --model sonnet call realize_cell '{"uuid":"…"}'
+djabba audit -n 20
+```
+
+Global options: `--db PATH` (default `$DJABBA_DB` or `./djabba.db`), and for
+inferior agents `--claude EXE`, `--model`, `--bare`/`--no-bare`,
+`--max-budget-usd`, `--timeout SECS`, `--pass-env VAR`, `--log-dir DIR`.
+
+## Data model
+
+| table | what |
+|---|---|
+| `cells` | UUID, name, description, content type, attributes (string map) |
+| `cell_refs` | dependency edges, derived from references in description and attributes |
+| `blobs` | `sha256(content)`, media type, bytes |
+| `blob_refs` | Merkle edges (parent → child) |
+| `cell_blobs` | many-to-many cell ↔ blob: `output` (current realization, at most one) or `asset` (opaque blob the cell mentions) |
+| `roots`, `root_blobs`, `root_cells` | named sets of blobs (e.g. `hs-main`) and the cells they came from |
+| `audit` | plain-text log of every change, written in the same transaction as the change |
+| `hermetic_sessions` | one per inferior run: which cell, open/closed, the submission |
+
+Content types: `haskell-value`, `haskell-type`, `typescript-value`,
+`typescript-type`, `css-decl`. Values define `x`; types define `T`.
+
+### References
+
+| where | written as (in a cell) | after realization (in a blob) |
+|---|---|---|
+| any description | `564c2ddc-24a7-43a0-bc5b-a3076fe17040` | `<sha256>` |
+| Haskell / TypeScript | `M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.x` / `.T` | `M_<sha256>.x` / `.T` |
+| CSS | `C_564c2ddc_24a7_43a0_bc5b_a3076fe17040` (class prefix) | `C_<sha256>` |
+| asset (e.g. a PNG) | `<sha256>` | `<sha256>` |
+
+References must point at existing cells or blobs. Cycles and
+self-references are refused.
+
+### Blobs and the Merkle forest
+
+A blob's hash is the plain sha256 of its bytes. Generated code names every
+dependency as `M_<hash>`, so a parent's hash covers its children's hashes.
+Opaque blobs given `children` must mention each child's hash in their
+content for the same reason.
+
+The blob cannot contain its own hash. So the `module M_<hash> where` header
+(Haskell) and the `C_SELF` → `C_<hash>` substitution (CSS) are applied only
+when files are exported. Imports of dependencies (`import qualified M_<hash>`,
+`import * as M_<hash> from "./M_<hash>"`) are generated from the references
+the code actually uses.
+
+### Updates
+
+`update_cell` unlinks the cell's output, and the outputs of every cell that
+transitively depends on it (their code names the old hash). The blobs
+themselves stay until `gc`, which deletes anything not reachable from a
+root or a cell's current links.
+
+## Realization
+
+`realize_cell` walks the dependency graph (recursive CTE, then a
+topological sort) and, for each unrealized cell, dependencies first:
+
+1. opens a hermetic session for the cell;
+2. writes a prompt file describing the task, with UUID references
+   translated to hashes;
+3. runs `claude` with:
+   * the prompt file on stdin, run from an empty temporary directory;
+   * `--tools ""` (no Read/Bash/Edit/Web: no file system access);
+   * `--strict-mcp-config --mcp-config <one-off file>` naming only
+     `djabba hermetic-mcp --session <token>`;
+   * `--allowedTools mcp__djabba__…` and `--permission-mode dontAsk`;
+   * `--setting-sources ""`, `--disable-slash-commands`, a replaced
+     `--system-prompt`, `--no-session-persistence`, and `--bare` when
+     `ANTHROPIC_API_KEY` is set;
+   * a whitelisted environment, with `ENABLE_TOOL_SEARCH=false` and
+     `ENABLE_CLAUDEAI_MCP_SERVERS=false`;
+4. re-validates the agent's submission, stores the blob and links it as the
+   cell's output, then closes the session. If the cell changed meanwhile,
+   the result is discarded.
+
+### Hermetic MCP tools
+
+All of these are limited to the session's cell, its transitive dependencies
+and their assets.
+
+* `get_task`: the cell to implement (translated metadata, dependencies,
+  how to write it)
+* `lookup_cell {id}`: brief metadata by UUID, hash, or `M_…`/`C_…` reference
+* `get_cell {id}`: full metadata plus the dependency's generated source
+* `submit {source}`: validate and record the declaration; resubmit on error
+
+### Host MCP tools
+
+`define_cell`, `update_cell`, `get_cell`, `list_cells`, `delete_cell`,
+`cell_graph`, `realize_cell`, `put_blob`, `get_blob`, `set_root`,
+`delete_root`, `list_roots`, `export_root`, `gc`, `audit_log`.
+
+## Limits
+
+* Without `ANTHROPIC_API_KEY`, `--bare` is off (it never reads OAuth
+  credentials), so Claude Code's org-managed built-in plugins still load.
+  The agent still has no built-in tools and no other MCP servers.
+* Submissions are checked for scope and for defining `x`/`T`, but are not
+  compiled. A typecheck step (e.g. `ghc -fno-code` over the exported
+  closure) would be a natural next check before accepting.
+* `realize_cell` runs agents one at a time and blocks the host MCP while
+  it runs.

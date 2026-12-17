@@ -1,0 +1,298 @@
+{-# OPTIONS_GHC -Wno-x-partial #-}
+
+module Main (main) where
+
+import Control.Exception (SomeException, try)
+import Control.Monad (unless, void)
+import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson.Types (Pair)
+import Data.Aeson.Key qualified as K
+import Data.Aeson.KeyMap qualified as KM
+import Data.IORef
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromJust, isNothing)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.UUID (UUID)
+import Data.UUID qualified as UUID
+import Data.Vector qualified as V
+import Djabba.Blob
+import Djabba.Codegen
+import Djabba.DB
+import Djabba.Graph
+import Djabba.Hermetic
+import Djabba.Host
+import Djabba.Inferior
+import Djabba.MCP
+import Djabba.Realize
+import Djabba.Refs
+import Djabba.Types
+import System.Directory (listDirectory)
+import System.Exit
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+
+--------------------------------------------------------------------------------
+-- Tiny harness
+
+type Failures = IORef [String]
+
+check :: Failures -> String -> Bool -> IO ()
+check ref name ok = do
+  putStrLn ((if ok then "  ok   " else "  FAIL ") <> name)
+  unless ok (modifyIORef ref (name :))
+
+section :: String -> IO ()
+section s = putStrLn ("\n== " <> s)
+
+isLeft' :: Either a b -> Bool
+isLeft' = either (const True) (const False)
+
+main :: IO ()
+main = do
+  fails <- newIORef []
+  refTests fails
+  codegenTests fails
+  dbTests fails
+  fs <- readIORef fails
+  if null fs
+    then putStrLn "\nall tests passed"
+    else putStrLn ("\n" <> show (length fs) <> " failure(s)") >> exitFailure
+
+--------------------------------------------------------------------------------
+
+u1 :: UUID
+u1 = fromJust (UUID.fromText "564c2ddc-24a7-43a0-bc5b-a3076fe17040")
+
+emptyHash :: Text
+emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+refTests :: Failures -> IO ()
+refTests f = do
+  section "refs"
+  let t1 = "uses 564c2ddc-24a7-43a0-bc5b-a3076fe17040 and M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.x."
+      s1 = scanRefs ["M_"] t1
+  check f "bare and module UUID refs found" (refTargets s1 == [TUuid u1])
+  check f "two ref segments" (length [() | Ref _ _ <- s1] == 2)
+  check f "render roundtrips" (renderSegs s1 == t1)
+  check f "no match inside a longer token" (null (refTargets (scanRefs ["M_"] "x564c2ddc-24a7-43a0-bc5b-a3076fe17040")))
+  check f "no match for wrong prefix" (refTargets (scanRefs ["C_"] "M_564c2ddc_24a7_43a0_bc5b_a3076fe17040") == [])
+  let s2 = scanRefs ["M_"] ("M_" <> emptyHash <> ".T")
+  check f "hash module ref found" (refTargets s2 == [THash (Hash emptyHash)])
+  check f "css prefix ref" (refTargets (scanRefs ["C_"] ".C_564c2ddc_24a7_43a0_bc5b_a3076fe17040_card {}") == [TUuid u1])
+  check f "sha256 of empty" (unHash (hashBytes "") == emptyHash)
+
+codegenTests :: Failures -> IO ()
+codegenTests f = do
+  section "codegen"
+  let h = Hash emptyHash
+      res = Resolver (Map.fromList [(u1, h)]) [h]
+  check f "translate uuid -> hash" $
+    translateText Haskell res "a M_564c2ddc_24a7_43a0_bc5b_a3076fe17040.T b"
+      == Right ("a M_" <> emptyHash <> ".T b")
+  check f "translate bare uuid -> bare hash" $
+    translateText Haskell res "see 564c2ddc-24a7-43a0-bc5b-a3076fe17040" == Right ("see " <> emptyHash)
+  check f "translate rejects out-of-scope uuid" $
+    isLeft' (translateText Haskell res "see 11111111-2222-4333-8444-555555555555")
+  let src = "{-# LANGUAGE LambdaCase #-}\nmodule Foo where\nimport qualified M_deadbeef\nx :: M_" <> emptyHash <> ".T\nx = undefined\n"
+  case assemble HaskellValue res src of
+    Left e -> check f ("assemble haskell: " <> T.unpack e) False
+    Right a -> do
+      check f "pragma kept first" ("{-# LANGUAGE LambdaCase #-}\nimport qualified M_" `T.isPrefixOf` asmContent a)
+      check f "module header dropped" (not ("module Foo" `T.isInfixOf` asmContent a))
+      check f "children = referenced hashes" (asmChildren a == [h])
+  check f "assemble rejects missing x" (isLeft' (assemble HaskellValue res "y = 1"))
+  check f "assemble rejects foreign hash" $
+    isLeft' (assemble HaskellValue res ("x = M_" <> T.replicate 64 "a" <> ".x"))
+  check f "assemble haskell type" (not (isLeft' (assemble HaskellType res "data T = T Int")))
+  check f "assemble ts value" (not (isLeft' (assemble TypeScriptValue res "export const x = 1;")))
+  case assemble TypeScriptValue res ("export const x: M_" <> emptyHash <> ".T = 1;") of
+    Right a -> check f "ts import generated" (("import * as M_" <> emptyHash) `T.isInfixOf` asmContent a)
+    Left e -> check f ("assemble ts: " <> T.unpack e) False
+
+--------------------------------------------------------------------------------
+-- DB + realization with a scripted fake inferior agent
+
+-- | A fake inferior agent: it uses the real hermetic tools. It asks for the
+-- task, substitutes the first direct dependency's reference into a canned
+-- source (keyed by cell name), and submits.
+fakeAgent :: Conn -> IORef Int -> Map.Map Text Text -> Text -> Text -> IO InferiorResult
+fakeAgent conn counter sources token prompt = do
+  modifyIORef counter (+ 1)
+  let tools = hermeticTools conn token
+      call name args = toolRun (head [t | t <- tools, toolName t == name]) args
+  Right task <- call "get_task" KM.empty
+  let name = case task of
+        Object o | Just (Object t) <- KM.lookup "task" o, Just (String n) <- KM.lookup "name" t -> n
+        _ -> ""
+      depRef = case task of
+        Object o
+          | Just (Array ds) <- KM.lookup "direct_dependencies" o
+          , Just (Object d) <- ds V.!? 0
+          , Just (String r) <- KM.lookup "reference_as" d ->
+              r
+        _ -> "NO_DEP"
+      src = T.replace "{dep}" depRef (Map.findWithDefault "" name sources)
+  unless ("# djabba task" `T.isPrefixOf` prompt) (error "prompt missing header")
+  r <- call "submit" (KM.fromList [("source", String src)])
+  pure (InferiorResult (Just ExitSuccess) (T.pack (show r)) "")
+
+hostCall :: Env -> Text -> [Pair] -> IO (Either Text Value)
+hostCall env name args =
+  toolRun (head [t | t <- hostTools env, toolName t == name]) (KM.fromList args)
+
+getField :: Text -> Value -> Value
+getField k (Object o) = maybe Null id (KM.lookup (K.fromText k) o)
+getField _ _ = Null
+
+asUuid :: Value -> UUID
+asUuid (String s) = fromJust (UUID.fromText s)
+asUuid v = error ("not a uuid: " <> show v)
+
+dbTests :: Failures -> IO ()
+dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
+  section "db + realization"
+  conn <- openDB (dir </> "t.db")
+  counter <- newIORef 0
+  let sources =
+        Map.fromList
+          [ ("Person", "data T = T { name :: String, age :: Int }\n  deriving (Show)")
+          , ("greet", "x :: {dep} -> String\nx p = \"hi \" <> show p")
+          , ("other", "x :: Int\nx = 42")
+          ]
+  let env =
+        Env
+          { envConn = conn
+          , envRunInferior = fakeAgent conn counter sources
+          , envActor = "test"
+          , envLog = const (pure ())
+          }
+
+  Right personV <-
+    hostCall env "define_cell" ["name" .= ("Person" :: Text), "description" .= ("A person." :: Text), "content_type" .= ("haskell-type" :: Text)]
+  let person = asUuid (getField "uuid" personV)
+      personMod = "M_" <> T.replace "-" "_" (UUID.toText person)
+  Right greetV <-
+    hostCall
+      env
+      "define_cell"
+      [ "name" .= ("greet" :: Text)
+      , "description" .= ("Greets a person (" <> UUID.toText person <> ")." :: Text)
+      , "content_type" .= ("haskell-value" :: Text)
+      , "attributes" .= object ["type-signature" .= (personMod <> ".T -> String")]
+      ]
+  let greet = asUuid (getField "uuid" greetV)
+  Right otherV <-
+    hostCall env "define_cell" ["name" .= ("other" :: Text), "description" .= ("unrelated" :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let other = asUuid (getField "uuid" otherV)
+
+  deps <- cellDirectRefs conn greet
+  check f "greet depends on Person" (deps == [person])
+  bad <- hostCall env "define_cell" ["name" .= ("bad" :: Text), "description" .= ("see 11111111-2222-4333-8444-555555555555" :: Text), "content_type" .= ("haskell-value" :: Text)]
+  check f "unknown reference rejected" (isLeft' bad)
+
+  g <- cellGraph conn Dependencies greet
+  check f "graph order deps-first" (map cellUuid (cgOrder g) == [person, greet])
+  gd <- cellGraph conn Dependents person
+  check f "dependents graph" (map cellUuid (cgOrder gd) == [person, greet])
+
+  -- Hermetic scope before realization: prompt fails because Person isn't realized.
+  tok0 <- createSession conn "test" greet
+  p0 <- taskPrompt conn tok0
+  check f "hermetic refuses unrealized deps" (isLeft' p0)
+  closeSession conn "test" tok0 "test"
+
+  r <- realize env False greet
+  case r of
+    Left e -> check f ("realize: " <> T.unpack e) False
+    Right rs -> check f "realized Person then greet" (map rCell rs == [person, greet] && all rFresh rs)
+  n <- readIORef counter
+  check f "two inferior runs" (n == 2)
+
+  pc <- getCellOrFail conn person
+  gc' <- getCellOrFail conn greet
+  let ph = fromJust (cellBlob pc)
+      gh = fromJust (cellBlob gc')
+  Just gb <- getBlob conn gh
+  check f "blob hash is sha256 of content" (hashBytes (blobContent gb) == gh)
+  check f "greet blob imports Person by hash" (("import qualified M_" <> unHash ph) `T.isInfixOf` TE.decodeUtf8 (blobContent gb))
+  check f "greet blob uses Person.T by hash" (("M_" <> unHash ph <> ".T") `T.isInfixOf` TE.decodeUtf8 (blobContent gb))
+  check f "greet blob child is Person blob" (blobChildren gb == [ph])
+  check f "no UUIDs left in blob" (null (refUuids (scanRefs ["M_"] (TE.decodeUtf8 (blobContent gb)))))
+
+  -- Re-realizing is a no-op.
+  Right rs2 <- realize env False greet
+  check f "already realized: no new runs" (not (any rFresh rs2))
+
+  -- Hermetic scope: greet's session can see Person but not 'other'.
+  tok <- createSession conn "test" greet
+  let tools = hermeticTools conn tok
+      hcall name args = toolRun (head [t | t <- tools, toolName t == name]) (KM.fromList args)
+  seeP <- hcall "get_cell" [("id", String ("M_" <> unHash ph <> ".T"))]
+  check f "hermetic get_cell by M_<hash>.T" (not (isLeft' seeP))
+  seePu <- hcall "lookup_cell" [("id", String (UUID.toText person))]
+  check f "hermetic lookup by uuid" (not (isLeft' seePu))
+  seeO <- hcall "lookup_cell" [("id", String (UUID.toText other))]
+  check f "hermetic cannot see out-of-scope cell" (isLeft' seeO)
+  closeSession conn "test" tok "done"
+  afterClose <- hcall "get_task" []
+  check f "closed session refuses" (isLeft' afterClose)
+  check f "no roots tool in hermetic" (all (\t -> not ("root" `T.isInfixOf` toolName t)) tools)
+
+  -- Roots and export.
+  Right _ <- hostCall env "set_root" ["name" .= ("hs-main" :: Text), "cells" .= [greet]]
+  Just root <- getRoot conn "hs-main"
+  check f "root holds greet output" (rootBlobs root == [gh])
+  Right ex <- hostCall env "export_root" ["name" .= ("hs-main" :: Text), "dir" .= (dir </> "out")]
+  files <- listDirectory (dir </> "out")
+  check f "export wrote both modules + manifest" (length files == 3)
+  hs <- T.pack <$> readFile (dir </> "out" </> ("M_" <> T.unpack (unHash gh) <> ".hs"))
+  check f "exported module header" (("module M_" <> unHash gh <> " where") `T.isInfixOf` hs)
+  void (pure ex)
+
+  -- Updating Person unlinks Person's and greet's outputs.
+  Right upd <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("A person with a name." :: Text)]
+  check f "update reports invalidated cells" (getField "invalidated" upd /= Array mempty)
+  pc2 <- getCellOrFail conn person
+  gc2 <- getCellOrFail conn greet
+  oc2 <- getCellOrFail conn other
+  check f "updated cell output unlinked" (isNothing (cellBlob pc2))
+  check f "dependent output unlinked" (isNothing (cellBlob gc2))
+  check f "unrelated cell untouched" (isNothing (cellBlob oc2))
+
+  -- The root still pins the old blobs; gc keeps them.
+  _ <- gc conn "test"
+  stillThere <- blobExists conn gh
+  check f "gc keeps rooted blob and its children" stillThere
+  Right _ <- hostCall env "delete_root" ["name" .= ("hs-main" :: Text)]
+  dead <- gc conn "test"
+  check f "gc removes unrooted stale blobs" (gh `elem` dead && ph `elem` dead)
+
+  -- Cycles are refused.
+  cyc <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("needs " <> UUID.toText greet :: Text)]
+  check f "cycle rejected" (isLeft' cyc)
+  self' <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("me " <> UUID.toText person :: Text)]
+  check f "self reference rejected" (isLeft' self')
+
+  -- Deleting a referenced cell is refused.
+  del <- hostCall env "delete_cell" ["uuid" .= person]
+  check f "delete of referenced cell refused" (isLeft' del)
+  delO <- hostCall env "delete_cell" ["uuid" .= other]
+  check f "delete of free cell" (not (isLeft' delO))
+
+  -- Opaque blobs with Merkle children.
+  Right leafV <- hostCall env "put_blob" ["media_type" .= ("text/plain" :: Text), "text" .= ("leaf" :: Text)]
+  let leaf = getField "hash" leafV
+      leafH = case leaf of String t -> t; _ -> error "no hash"
+  badTree <- hostCall env "put_blob" ["media_type" .= ("text/plain" :: Text), "text" .= ("no mention" :: Text), "children" .= [leaf]]
+  check f "tree blob must mention child" (isLeft' badTree)
+  goodTree <- hostCall env "put_blob" ["media_type" .= ("text/plain" :: Text), "text" .= ("tree: " <> leafH), "children" .= [leaf]]
+  check f "tree blob accepted" (not (isLeft' goodTree))
+
+  au <- listAudit conn Nothing
+  check f "audit log records changes" (length au > 10)
+  check f "audit has define" (any (("define cell " `T.isPrefixOf`) . auditText) au)
+  check f "audit has unlink" (any (("unlink output of cell " `T.isPrefixOf`) . auditText) au)
+  r' <- try (closeDB conn) :: IO (Either SomeException ())
+  check f "close db" (not (isLeft' r'))
