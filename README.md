@@ -184,7 +184,7 @@ since its directory would clash.
 `djabba export [FILE]` (the `export` tool) writes every cell to a YAML
 file, by default `djabba.yaml` next to the database. The file can be kept
 in git, where the database cannot. It is a map from cell UUID to the cell's
-metadata, without the generated code:
+metadata, without the generated code or its hash:
 
 ```yaml
 d83f855a-c0d2-4443-ac65-f9d1ecaab431:
@@ -193,17 +193,14 @@ d83f855a-c0d2-4443-ac65-f9d1ecaab431:
   description: fibonacci
   attributes:
     type-signature: Integer -> Integer
-  hash: b9e1df492c4a292b6300d9953fdd9bc59d94ba57113b9be17e274b26d3363b7f
 ```
-
-`hash` is the cell's output blob and is left out for an unrealized cell.
 
 `djabba import [FILE]` (the `import` tool) creates or updates the cells in
 such a file, keeping their UUIDs, all or nothing. Cells that are not in the
 file are left alone, and a cell that changes loses its output, as with
-`update_cell`. A cell's `hash` becomes its output if the database has that
-blob; otherwise the cell is reported under `missing_blobs` and needs
-realizing, as it does after importing into an empty database.
+`update_cell`, as do the cells that depend on it (`invalidated`). The file
+carries no outputs, so after importing into an empty database every cell
+needs realizing.
 
 ### Hermetic MCP tools
 

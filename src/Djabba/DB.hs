@@ -55,7 +55,7 @@ import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.List (sort)
+import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
@@ -321,26 +321,22 @@ data ImportReport = ImportReport
   { importCreated :: [UUID]
   , importUpdated :: [UUID]
   , importUnchanged :: [UUID]
-  , importLinked :: [UUID]
-  -- ^ Cells whose output was set to the hash given for them.
-  , importMissing :: [(UUID, Hash)]
-  -- ^ Cells whose given hash is not a blob of the right kind in this
-  -- database, so they were left without it.
+  , importInvalidated :: [UUID]
+  -- ^ Cells that lost their output: the updated ones and their dependents.
   }
 
 -- | Create or update cells by UUID, all in one transaction. Cells that are
 -- not listed are left alone. The cells may refer to each other in any
 -- order. An updated cell loses its output, as do its dependents, like
--- 'updateCell'. After that, a cell given a hash gets that blob as its
--- output, if the database has the blob.
-importCells :: Conn -> Actor -> [(UUID, CellInput, Maybe Hash)] -> IO (Either Text ImportReport)
+-- 'updateCell'. Outputs are never set here: realize the cells.
+importCells :: Conn -> Actor -> [(UUID, CellInput)] -> IO (Either Text ImportReport)
 importCells conn actor items = withTxE conn . runExceptT $ do
   now <- lift getCurrentTime
-  olds <- lift (forM items (\(u, _, _) -> getCell conn u))
+  olds <- lift (forM items (\(u, _) -> getCell conn u))
   let classed = zip items olds
-      created = [(u, ci) | ((u, ci, _), Nothing) <- classed]
-      updated = [(u, ci, old) | ((u, ci, _), Just old) <- classed, toInput old /= ci]
-      unchanged = [u | ((u, ci, _), Just old) <- classed, toInput old == ci]
+      created = [(u, ci) | ((u, ci), Nothing) <- classed]
+      updated = [(u, ci, old) | ((u, ci), Just old) <- classed, toInput old /= ci]
+      unchanged = [u | ((u, ci), Just old) <- classed, toInput old == ci]
   -- All the rows first, so that references between the cells resolve.
   lift . forM_ created $ \(u, CellInput {..}) ->
     execute
@@ -368,22 +364,13 @@ importCells conn actor items = withTxE conn . runExceptT $ do
         <> "  now:\n"
         <> T.unlines (map ("  " <>) (T.lines (describeInput ci)))
         <> refSummary deps assets
-  lift (forM_ updated (\(u, _, _) -> invalidateCell conn actor u))
-  outs <- lift . forM [(u, ci, h) | (u, ci, Just h) <- items] $ \(u, ci, h) -> do
-    cur <- cellBlob <$> getCellOrFail conn u
-    blob <- getBlob conn h
-    let fits = fmap blobMediaType blob == Just (langMediaType (contentTypeLang (ciContentType ci)))
-    if
-      | cur == Just h -> pure Nothing
-      | fits -> Just (Right u) <$ setCellOutput conn actor u h
-      | otherwise -> pure (Just (Left (u, h)))
+  invalidated <- lift (concat <$> forM updated (\(u, _, _) -> invalidateCell conn actor u))
   pure
     ImportReport
       { importCreated = map fst created
       , importUpdated = [u | (u, _, _) <- updated]
       , importUnchanged = unchanged
-      , importLinked = [u | Just (Right u) <- outs]
-      , importMissing = [m | Just (Left m) <- outs]
+      , importInvalidated = nub invalidated
       }
   where
     toInput c = CellInput (cellName c) (cellDescription c) (cellContentType c) (cellAttributes c)

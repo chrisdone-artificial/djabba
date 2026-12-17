@@ -424,8 +424,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   yamlText <- T.pack <$> readFile yamlFile
   cells1 <- listCells conn
   check f "export lists every cell by uuid" (all ((`T.isInfixOf` yamlText) . (<> ":") . UUID.toText . cellUuid) cells1)
-  check f "export has hashes but no code" $
-    all (`T.isInfixOf` yamlText) ["hash: " <> unHash h | Just h <- map cellBlob cells1] && not ("data T" `T.isInfixOf` yamlText)
+  check f "export has no hashes or code" (not ("hash:" `T.isInfixOf` yamlText) && not ("data T" `T.isInfixOf` yamlText))
   conn2 <- openDB (dir </> "second.db")
   let env2 = env {envConn = conn2}
       inputs c = Map.fromList . map (\x -> (cellUuid x, (cellName x, cellDescription x, cellContentType x, cellAttributes x))) <$> listCells c
@@ -435,17 +434,32 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   deps1 <- cellDirectRefs conn greet
   deps2 <- cellDirectRefs conn2 greet
   check f "import restores dependency edges" (deps1 == deps2 && not (null deps2))
-  check f "import reports hashes whose blobs are absent" $
-    length (arr "missing_blobs" imp1) == length [() | Just _ <- map cellBlob cells1]
   Right imp2 <- hostCall env2 "import" ["path" .= yamlFile]
   check f "importing again changes nothing" (null (arr "created" imp2) && null (arr "updated" imp2))
   Right impSelf <- hostCall env "import" ["path" .= yamlFile]
   check f "importing into the source changes nothing" $
-    null (arr "created" impSelf) && null (arr "updated" impSelf) && null (arr "missing_blobs" impSelf)
+    null (arr "created" impSelf) && null (arr "updated" impSelf) && null (arr "invalidated" impSelf)
   writeFile yamlFile (T.unpack (T.replace "name: Person\n" "name: PersonEdited\n" yamlText))
   Right imp3 <- hostCall env2 "import" ["path" .= yamlFile]
   edited <- fmap cellName <$> getCell conn2 person
   check f "import updates a changed cell" (arr "updated" imp3 == [String (UUID.toText person)] && edited == Just "PersonEdited")
+  -- Editing a realized cell in the file, leaving its old hash there.
+  let editedFile = dir </> "edited.yaml"
+  reRealized <- realize env False greet
+  Right _ <- hostCall env "export" ["path" .= editedFile]
+  selfText <- T.pack <$> readFile editedFile
+  realizedCells <- filter (not . isNothing . cellBlob) <$> listCells conn
+  staleOk <- case realizedCells of
+    [] -> pure False
+    rc : _ -> do
+      let line = "name: " <> cellName rc <> "\n"
+      length (T.unpack selfText) `seq` writeFile editedFile (T.unpack (T.replace line ("name: " <> cellName rc <> "Edited\n") selfText))
+      Right impStale <- hostCall env "import" ["path" .= editedFile]
+      now <- getCell conn (cellUuid rc)
+      pure $
+        (now >>= cellBlob) == Nothing
+          && String (UUID.toText (cellUuid rc)) `elem` arr "invalidated" impStale
+  check f "import of a changed realized cell unlinks its output" (either (const False) (const True) reRealized && staleOk)
   writeFile yamlFile . unlines $
     [ "11111111-1111-4111-8111-111111111111:"
     , "  name: fine"

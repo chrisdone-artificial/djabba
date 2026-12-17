@@ -306,8 +306,7 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
       { toolName = "export"
       , toolDescription =
           "Write every cell to a YAML file: a map from cell UUID to its name, content_type, \
-          \description, attributes and, if it is realized, the hash of its output blob. The \
-          \generated code is not included."
+          \description and attributes. Generated code and output hashes are not included."
       , toolSchema = schemaObject [("path", pString "The file to write (default: djabba.yaml next to the database)")] []
       , toolRun = \a -> either (pure . Left) id $ do
           path <- maybe yaml T.unpack <$> optArg "path" a
@@ -320,9 +319,8 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
       , toolDescription =
           "Read a YAML file written by `export` and create or update the cells in it, keeping \
           \their UUIDs, all or nothing. Cells not in the file are left alone. A cell that changes \
-          \loses its output, as with update_cell. A cell with a hash in the file gets that blob \
-          \as its output if this database has the blob; otherwise it is listed under \
-          \`missing_blobs` and needs realizing."
+          \loses its output, as do its dependents, as with update_cell (`invalidated`). The file \
+          \carries no outputs: realize cells after importing."
       , toolSchema = schemaObject [("path", pString "The file to read (default: djabba.yaml next to the database)")] []
       , toolRun = \a -> either (pure . Left) id $ do
           path <- maybe yaml T.unpack <$> optArg "path" a
@@ -334,8 +332,7 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
                     , "created" .= importCreated
                     , "updated" .= importUpdated
                     , "unchanged" .= length importUnchanged
-                    , "outputs_linked" .= importLinked
-                    , "missing_blobs" .= [object ["uuid" .= u, "hash" .= h] | (u, h) <- importMissing]
+                    , "invalidated" .= importInvalidated
                     ]
               )
               <$> importCellsFile conn actor path

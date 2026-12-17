@@ -1,8 +1,9 @@
 -- | The cells of a database as a YAML file, and back.
 --
 -- The file is a map from cell UUID to the cell's metadata: @name@,
--- @content_type@, @description@, @attributes@ and, for a realized cell,
--- the @hash@ of its output blob. Generated code is not in it.
+-- @content_type@, @description@ and @attributes@. Neither the generated
+-- code nor its hash is in it: outputs belong to the database.
+-- (Files written before this had a @hash@ field, which is ignored.)
 module Djabba.Yaml
   ( exportCells
   , importCellsFile
@@ -24,19 +25,16 @@ import Data.Yaml.Pretty qualified as YP
 import Djabba.DB
 import Djabba.Types
 
-data Entry = Entry CellInput (Maybe Hash)
+newtype Entry = Entry CellInput
 
 instance FromJSON Entry where
-  parseJSON = withObject "cell" $ \o -> do
-    ci <-
+  parseJSON = withObject "cell" $ \o ->
+    fmap Entry $
       CellInput
         <$> o .: "name"
         <*> o .:? "description" .!= ""
         <*> o .: "content_type"
         <*> o .:? "attributes" .!= Map.empty
-    h <- o .:? "hash"
-    hash <- traverse (either (fail . T.unpack) pure . parseHash) (h :: Maybe Text)
-    pure (Entry ci hash)
 
 -- | Write every cell to a YAML file. Returns how many there were.
 exportCells :: Conn -> Actor -> FilePath -> IO Int
@@ -45,18 +43,17 @@ exportCells conn actor path = do
   let doc =
         Map.fromList
           [ ( UUID.toText (cellUuid c)
-            , object $
+            , object
                 [ "name" .= cellName c
                 , "content_type" .= cellContentType c
                 , "description" .= cellDescription c
                 , "attributes" .= cellAttributes c
                 ]
-                  ++ ["hash" .= h | Just h <- [cellBlob c]]
             )
           | c <- cells
           ]
       -- A cell's own fields in a fixed order; UUIDs and attribute keys sorted.
-      fields = ["name", "content_type", "description", "attributes", "hash"] :: [Text]
+      fields = ["name", "content_type", "description", "attributes"] :: [Text]
       rank k = (fromMaybe (length fields) (elemIndex k fields), k)
   BS.writeFile path (YP.encodePretty (YP.setConfCompare (comparing rank) YP.defConfig) (doc :: Map Text Value))
   audit conn actor ("export " <> T.pack (show (length cells)) <> " cells to " <> T.pack path)
@@ -74,6 +71,6 @@ importCellsFile conn actor path =
         either (const (pure ())) (\_ -> audit conn actor ("import " <> T.pack (show (length items)) <> " cells from " <> T.pack path)) r
         pure (first ((T.pack path <> ": ") <>) r)
   where
-    entry (k, Entry ci h) = case UUID.fromText k of
+    entry (k, Entry ci) = case UUID.fromText k of
       Nothing -> Left ("not a UUID: " <> k)
-      Just u -> Right (u, ci, h)
+      Just u -> Right (u, ci)
