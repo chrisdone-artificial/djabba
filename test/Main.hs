@@ -8,7 +8,9 @@ import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Types (Pair)
 import Data.Aeson.Key qualified as K
 import Data.Aeson.KeyMap qualified as KM
+import Data.Text.IO qualified as TIO
 import Data.IORef
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust, isNothing)
 import Data.Text (Text)
@@ -446,6 +448,11 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   -- Editing a realized cell in the file, leaving its old hash there.
   let editedFile = dir </> "edited.yaml"
   reRealized <- realize env False greet
+  lockText <- TIO.readFile (dir </> "djabba.lock.yaml")
+  lockCells <- listCells conn
+  check f "realize writes the lock file" $
+    T.lines lockText == sort [UUID.toText (cellUuid c) <> ": " <> unHash h | c <- lockCells, Just h <- [cellBlob c]]
+      && not (T.null lockText)
   Right _ <- hostCall env "export" ["path" .= editedFile]
   selfText <- T.pack <$> readFile editedFile
   realizedCells <- filter (not . isNothing . cellBlob) <$> listCells conn
@@ -460,6 +467,14 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
         (now >>= cellBlob) == Nothing
           && String (UUID.toText (cellUuid rc)) `elem` arr "invalidated" impStale
   check f "import of a changed realized cell unlinks its output" (either (const False) (const True) reRealized && staleOk)
+  Right lockV <- hostCall env "lock" []
+  lockNow <- TIO.readFile (dir </> "djabba.lock.yaml")
+  lockCells2 <- listCells conn
+  let lockWant = sort [UUID.toText (cellUuid c) <> ": " <> unHash h | c <- lockCells2, Just h <- [cellBlob c]]
+  check f "lock rewrites the lock file from the current outputs" $
+    lockNow /= lockText
+      && T.lines lockNow == (if null lockWant then ["{}"] else lockWant)
+      && getField "cells" lockV == Number (fromIntegral (length lockWant))
   writeFile yamlFile . unlines $
     [ "11111111-1111-4111-8111-111111111111:"
     , "  name: fine"

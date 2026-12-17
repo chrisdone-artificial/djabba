@@ -6,6 +6,8 @@
 -- (Files written before this had a @hash@ field, which is ignored.)
 module Djabba.Yaml
   ( exportCells
+  , lockPath
+  , writeLock
   , importCellsFile
   ) where
 
@@ -24,6 +26,7 @@ import Data.Yaml qualified as Y
 import Data.Yaml.Pretty qualified as YP
 import Djabba.DB
 import Djabba.Types
+import System.FilePath (dropExtension, (<.>))
 
 newtype Entry = Entry CellInput
 
@@ -58,6 +61,21 @@ exportCells conn actor path = do
   BS.writeFile path (YP.encodePretty (YP.setConfCompare (comparing rank) YP.defConfig) (doc :: Map Text Value))
   audit conn actor ("export " <> T.pack (show (length cells)) <> " cells to " <> T.pack path)
   pure (length cells)
+
+-- | The lock file that goes with a cells file: @djabba.lock.yaml@ beside
+-- @djabba.yaml@.
+lockPath :: FilePath -> FilePath
+lockPath yaml = dropExtension yaml <.> "lock.yaml"
+
+-- | Write the lock file: a map from the UUID of each realized cell to the
+-- hash of its output blob. Unrealized cells are left out. Returns how
+-- many cells it lists.
+writeLock :: Conn -> FilePath -> IO Int
+writeLock conn path = do
+  cells <- listCells conn
+  let doc = Map.fromList [(UUID.toText (cellUuid c), unHash h) | c <- cells, Just h <- [cellBlob c]]
+  BS.writeFile path (Y.encode (doc :: Map Text Text))
+  pure (Map.size doc)
 
 -- | Create or update the cells listed in a YAML file ('importCells').
 importCellsFile :: Conn -> Actor -> FilePath -> IO (Either Text ImportReport)

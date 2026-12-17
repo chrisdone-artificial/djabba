@@ -202,6 +202,19 @@ file are left alone, and a cell that changes loses its output, as with
 carries no outputs, so after importing into an empty database every cell
 needs realizing.
 
+Every `realize` rewrites `djabba.lock.yaml`, beside `djabba.yaml`: a map
+from the UUID of each realized cell to the hash of its output blob, with
+unrealized cells left out.
+
+```yaml
+d83f855a-c0d2-4443-ac65-f9d1ecaab431: b9e1df492c4a292b6300d9953fdd9bc59d94ba57113b9be17e274b26d3363b7f
+```
+
+`djabba lock [FILE]` (the `lock` tool) rewrites it on demand. `update_cell`,
+`import` and `delete_cell` do not, so after one of those it still lists the
+outputs the cells have lost, until the next `realize` or `lock`. Nothing
+reads it.
+
 ### Hermetic MCP tools
 
 All of these are limited to the session's cell, its transitive dependencies
@@ -218,7 +231,7 @@ and their assets.
 `define_cell`, `update_cell`, `get_cell`, `list_cells`, `delete_cell`,
 `cell_graph`, `realize_cell`, `put_blob`, `get_blob`, `set_root`,
 `delete_root`, `list_roots`, `export_root`, `compile_root`, `export`, `import`,
-`gc`, `audit_log`.
+`lock`, `gc`, `audit_log`.
 
 ## Limits
 

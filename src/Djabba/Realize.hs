@@ -6,6 +6,7 @@ module Djabba.Realize
   , claudeRunner
   ) where
 
+import Control.Exception (finally)
 import Control.Monad (void, when)
 import Data.Aeson (ToJSON (..), object, (.=))
 import Data.Text (Text)
@@ -21,6 +22,7 @@ import Djabba.Graph
 import Djabba.Hermetic
 import Djabba.Inferior
 import Djabba.Types
+import Djabba.Yaml (lockPath, writeLock)
 
 data Env = Env
   { envConn :: Conn
@@ -48,7 +50,9 @@ instance ToJSON Realized where
 
 -- | Realize a cell and, first, every unrealized cell it depends on, in
 -- topological order. With @force@, the target cell is re-realized even if
--- it already has an output (its dependents are invalidated).
+-- it already has an output (its dependents are invalidated). Afterwards,
+-- even on failure, the lock file beside 'envYaml' is rewritten to list the
+-- output hash of every realized cell.
 realize :: Env -> Bool -> UUID -> IO (Either Text [Realized])
 realize env@Env {..} force uuid = do
   g <- cellGraph envConn Dependencies uuid
@@ -58,7 +62,7 @@ realize env@Env {..} force uuid = do
         pure (Left ("dependency cycle: " <> T.intercalate ", " (map UUID.toText cyc)))
     | otherwise -> do
         when force (void (withTx envConn (invalidateCell envConn envActor uuid)))
-        go [] (map cellUuid (cgOrder g))
+        go [] (map cellUuid (cgOrder g)) `finally` void (writeLock envConn (lockPath envYaml))
   where
     go acc [] = pure (Right (reverse acc))
     go acc (u : us) =

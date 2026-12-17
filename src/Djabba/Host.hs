@@ -190,7 +190,8 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
       { toolName = "realize_cell"
       , toolDescription =
           "Realize a cell into a blob: runs a hermetic inferior agent for each unrealized cell in its \
-          \dependency closure, in topological order. Haskell is compiled with ghc (TypeScript with tsc, \
+          \dependency closure, in topological order. Afterwards djabba.lock.yaml, beside djabba.yaml, is rewritten: a map from the UUID of \
+          \each realized cell to the hash of its output blob. Haskell is compiled with ghc (TypeScript with tsc, \
           \if installed) under the dist directory, and code that does not compile is not stored. \
           \Blocks until done."
       , toolSchema =
@@ -312,6 +313,19 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
           path <- maybe yaml T.unpack <$> optArg "path" a
           pure $ do
             n <- exportCells conn actor path
+            pure (Right (object ["path" .= path, "cells" .= n]))
+      }
+  , Tool
+      { toolName = "lock"
+      , toolDescription =
+          "Rewrite the lock file: a map from the UUID of each realized cell to the hash of its \
+          \output blob, as the database has them now. realize_cell does this itself; use this \
+          \after update_cell, import or delete_cell, which unlink outputs without rewriting it."
+      , toolSchema = schemaObject [("path", pString "The file to write (default: djabba.lock.yaml next to the database)")] []
+      , toolRun = \a -> either (pure . Left) id $ do
+          path <- maybe (lockPath yaml) T.unpack <$> optArg "path" a
+          pure $ do
+            n <- writeLock conn path
             pure (Right (object ["path" .= path, "cells" .= n]))
       }
   , Tool

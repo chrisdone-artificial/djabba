@@ -40,6 +40,7 @@ data Command
   | Compile Text
   | Export (Maybe FilePath)
   | Import (Maybe FilePath)
+  | Lock (Maybe FilePath)
 
 main :: IO ()
 main = do
@@ -66,6 +67,7 @@ main = do
       Compile root -> runTool env {envActor = "cli"} "compile_root" (KM.singleton "name" (A.toJSON root))
       Export path -> runTool env {envActor = "cli"} "export" (pathArg path)
       Import path -> runTool env {envActor = "cli"} "import" (pathArg path)
+      Lock path -> runTool env {envActor = "cli"} "lock" (pathArg path)
       Call name margs -> do
         args <- case margs of
           Nothing -> pure mempty
@@ -146,6 +148,12 @@ commandP =
           ( info
               (Import <$> optional (strArgument (metavar "FILE" <> help "Default: djabba.yaml next to the database")))
               (progDesc "Create or update the cells listed in a YAML file written by export")
+          )
+        <> command
+          "lock"
+          ( info
+              (Lock <$> optional (strArgument (metavar "FILE" <> help "Default: djabba.lock.yaml next to the database")))
+              (progDesc "Rewrite the lock file: the output hash of every realized cell, keyed by UUID")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
         <> command
