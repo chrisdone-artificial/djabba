@@ -80,3 +80,14 @@ the host mcp will provide:
 * ability to delete and set new roots
 
 when a cell is updated, the hash it points to should be removed
+
+djabba's `realize' operation must perform a `ghc' code compile to
+check before writing it, and failing if it doesn't succeed. use a
+directory called `djabba-dist' to store directories of the form
+djabba-dist/$hash-prefix/$hash/, inside which would be M_$hash.hs to
+compile and ghc producing corresponding M_$hash.hi, M_$hash.o. the
+$hash-prefix will be the first 4 characters of the hash. add a
+djabba compile command which accepts a root. if the root is pointing
+to a haskell blob, then compile all the modules in the dependency
+graph with ghc to an output file called djabba-dist/$root_name/,
+enable GHC parallelism via -j. similar story for TypeScript where viable
