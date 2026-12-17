@@ -102,6 +102,8 @@ runInferior
   :: InferiorConfig
   -> FilePath
   -- ^ Database path (passed to the hermetic MCP).
+  -> FilePath
+  -- ^ Dist directory (passed to the hermetic MCP).
   -> Text
   -- ^ Hermetic session token.
   -> [Text]
@@ -111,7 +113,7 @@ runInferior
   -> Text
   -- ^ Prompt.
   -> IO InferiorResult
-runInferior InferiorConfig {..} dbPath token toolNames systemPrompt prompt =
+runInferior InferiorConfig {..} dbPath distDir token toolNames systemPrompt prompt =
   withSystemTempDirectory "djabba-inferior" $ \tmp -> do
     let ctl = tmp </> "ctl"
         work = tmp </> "work"
@@ -123,6 +125,7 @@ runInferior InferiorConfig {..} dbPath token toolNames systemPrompt prompt =
     createDirectoryIfMissing True work
     self <- getExecutablePath
     db <- makeAbsolute dbPath
+    dist <- makeAbsolute distDir
     TIO.writeFile promptFile prompt
     BL.writeFile mcpFile . A.encode $
       object
@@ -132,7 +135,7 @@ runInferior InferiorConfig {..} dbPath token toolNames systemPrompt prompt =
                   .= object
                     [ "type" .= ("stdio" :: Text)
                     , "command" .= self
-                    , "args" .= ["--db", T.pack db, "hermetic-mcp", "--session", token]
+                    , "args" .= ["--db", T.pack db, "--dist", T.pack dist, "hermetic-mcp", "--session", token]
                     ]
               ]
         ]

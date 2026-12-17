@@ -7,9 +7,11 @@ module Djabba.Codegen
   , Assembled (..)
   , assemble
   , exportFile
+  , sourceFile
   , languageGuide
   ) where
 
+import Data.ByteString (ByteString)
 import Data.Char (isAlphaNum, isSpace)
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
@@ -131,7 +133,12 @@ checkDefines ct body
 -- of the blob, which would then have to contain its own hash); CSS gets
 -- @C_SELF@ replaced by @C_<hash>@.
 exportFile :: Blob -> (FilePath, Text, Maybe Text)
-exportFile Blob {..} =
+exportFile Blob {..} = sourceFile blobHash blobMediaType blobContent
+
+-- | 'exportFile' for content that need not be a stored blob (yet), given
+-- its hash and media type.
+sourceFile :: Hash -> Text -> ByteString -> (FilePath, Text, Maybe Text)
+sourceFile blobHash blobMediaType blobContent =
   case blobMediaType of
     "text/x-haskell" ->
       let (ps, rest) = span (\l -> "{-#" `T.isPrefixOf` T.stripStart l) (T.lines text)

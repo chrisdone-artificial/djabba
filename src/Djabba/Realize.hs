@@ -14,6 +14,8 @@ import Data.Text.Encoding qualified as TE
 import Data.UUID (UUID)
 import Data.UUID qualified as UUID
 import Djabba.Codegen
+import Djabba.Compile
+import Djabba.Blob
 import Djabba.DB
 import Djabba.Graph
 import Djabba.Hermetic
@@ -25,6 +27,8 @@ data Env = Env
   , envRunInferior :: Text -> Text -> IO InferiorResult
   -- ^ Run an inferior agent given a hermetic session token and the prompt.
   -- Normally 'Djabba.Inferior.runInferior'; tests substitute a fake.
+  , envDist :: FilePath
+  -- ^ The dist directory (@djabba-dist@), where blobs are compiled.
   , envActor :: Actor
   , envLog :: Text -> IO ()
   }
@@ -90,9 +94,22 @@ realizeOne Env {..} cell = do
       closeSession envConn envActor token (either ("failed: " <>) (("realized " <>) . unHash) result)
       pure result
   where
+    -- Compile the would-be blob (a no-op if the hermetic MCP's `submit`
+    -- already did), then record it.
+    commit uuid src =
+      buildResolver envConn uuid >>= \case
+        Left e -> pure (Left e)
+        Right (c, _, res) -> case assemble (cellContentType c) res src of
+          Left e -> pure (Left e)
+          Right Assembled {..} ->
+            checkCandidate envLog envConn envDist asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
+              Left e -> pure (Left ("does not compile: " <> e))
+              Right checked -> store uuid src checked
+
     -- Re-validate against the current state and record the blob, in one
-    -- transaction. If the cell changed while the agent ran, discard.
-    commit uuid src = withTxE envConn $ do
+    -- transaction. If anything changed while the agent ran or the code was
+    -- compiled, discard.
+    store uuid src checked = withTxE envConn $ do
       now <- getCell envConn uuid
       case now of
         Nothing -> pure (Left "cell was deleted during realization")
@@ -103,14 +120,17 @@ realizeOne Env {..} cell = do
                 Left e -> pure (Left e)
                 Right (_, _, res) -> case assemble (cellContentType c) res src of
                   Left e -> pure (Left e)
-                  Right Assembled {..} ->
-                    putBlob envConn envActor asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
-                      Left e -> pure (Left e)
-                      Right h -> do
-                        setCellOutput envConn envActor uuid h
-                        pure (Right h)
+                  Right Assembled {..}
+                    | hashBytes (TE.encodeUtf8 asmContent) /= checked ->
+                        pure (Left "dependencies changed during realization; try again")
+                    | otherwise ->
+                        putBlob envConn envActor asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
+                          Left e -> pure (Left e)
+                          Right h -> do
+                            setCellOutput envConn envActor uuid h
+                            pure (Right h)
 
 -- | The real runner: a locked-down Claude Code process.
-claudeRunner :: InferiorConfig -> FilePath -> Text -> Text -> IO InferiorResult
-claudeRunner cfg dbPath token =
-  runInferior cfg dbPath token hermeticToolNames inferiorSystemPrompt
+claudeRunner :: InferiorConfig -> FilePath -> FilePath -> Text -> Text -> IO InferiorResult
+claudeRunner cfg dbPath dist token =
+  runInferior cfg dbPath dist token hermeticToolNames inferiorSystemPrompt

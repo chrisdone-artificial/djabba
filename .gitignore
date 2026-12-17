@@ -5,3 +5,4 @@ result-*
 *.db
 *.db-shm
 *.db-wal
+djabba-dist/

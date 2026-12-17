@@ -25,6 +25,7 @@ library
     Djabba.DB
     Djabba.Graph
     Djabba.Codegen
+    Djabba.Compile
     Djabba.MCP
     Djabba.Inferior
     Djabba.Realize
@@ -47,6 +48,7 @@ library
     temporary,
     text,
     time,
+    transformers,
     uuid,
 
 executable djabba

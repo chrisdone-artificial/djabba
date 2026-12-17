@@ -28,7 +28,7 @@ import Djabba.MCP
 import Djabba.Realize
 import Djabba.Refs
 import Djabba.Types
-import System.Directory (listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, listDirectory)
 import System.Exit
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -117,10 +117,10 @@ codegenTests f = do
 -- | A fake inferior agent: it uses the real hermetic tools. It asks for the
 -- task, substitutes the first direct dependency's reference into a canned
 -- source (keyed by cell name), and submits.
-fakeAgent :: Conn -> IORef Int -> Map.Map Text Text -> Text -> Text -> IO InferiorResult
-fakeAgent conn counter sources token prompt = do
+fakeAgent :: Conn -> FilePath -> IORef Int -> Map.Map Text Text -> Text -> Text -> IO InferiorResult
+fakeAgent conn dist counter sources token prompt = do
   modifyIORef counter (+ 1)
-  let tools = hermeticTools conn token
+  let tools = hermeticTools conn dist token
       call name args = toolRun (head [t | t <- tools, toolName t == name]) args
   Right task <- call "get_task" KM.empty
   let name = case task of
@@ -160,11 +160,16 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           [ ("Person", "data T = T { name :: String, age :: Int }\n  deriving (Show)")
           , ("greet", "x :: {dep} -> String\nx p = \"hi \" <> show p")
           , ("other", "x :: Int\nx = 42")
+          , ("broken", "x :: Int\nx = \"not an Int\"")
+          , ("TsPerson", "export type T = { name: string };")
+          , ("tsGreet", "export const x = (p: {dep}): string => \"hi \" + p.name;")
+          , ("tsBroken", "export const x: number = \"not a number\";")
           ]
   let env =
         Env
           { envConn = conn
-          , envRunInferior = fakeAgent conn counter sources
+          , envRunInferior = fakeAgent conn (dir </> "dist") counter sources
+          , envDist = dir </> "dist"
           , envActor = "test"
           , envLog = const (pure ())
           }
@@ -221,13 +226,70 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "greet blob child is Person blob" (blobChildren gb == [ph])
   check f "no UUIDs left in blob" (null (refUuids (scanRefs ["M_"] (TE.decodeUtf8 (blobContent gb)))))
 
+  -- Realization compiled both blobs under the dist directory.
+  let dist = dir </> "dist"
+      distFile h ext = dist </> T.unpack (T.take 4 (unHash h)) </> T.unpack (unHash h) </> ("M_" <> T.unpack (unHash h) <> ext)
+  compiled <- mapM doesFileExist [distFile h ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]]
+  check f "dist has .hs/.hi/.o per blob" (and compiled)
+
+  -- Code that does not compile is rejected and never stored.
+  Right brokenV <-
+    hostCall env "define_cell" ["name" .= ("broken" :: Text), "description" .= ("ill-typed" :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let broken = asUuid (getField "uuid" brokenV)
+      brokenHash = hashBytes "x :: Int\nx = \"not an Int\"\n"
+  rb <- realize env False broken
+  check f "realize fails when ghc rejects the code" (isLeft' rb)
+  bc <- getCellOrFail conn broken
+  check f "ill-typed cell has no output" (isNothing (cellBlob bc))
+  brokenStored <- blobExists conn brokenHash
+  check f "ill-typed blob not stored" (not brokenStored)
+  brokenDir <- doesDirectoryExist (dist </> T.unpack (T.take 4 (unHash brokenHash)) </> T.unpack (unHash brokenHash))
+  check f "ill-typed blob leaves no dist directory" (not brokenDir)
+  tokB <- createSession conn "test" broken
+  let submitB src = toolRun (head [t | t <- hermeticTools conn dist tokB, toolName t == "submit"]) (KM.fromList [("source", String src)])
+  sb <- submitB "x :: Int\nx = \"not an Int\""
+  check f "hermetic submit reports the compile error" (either ("does not compile" `T.isInfixOf`) (const False) sb)
+  sg <- submitB "x :: Int\nx = 7"
+  check f "hermetic submit accepts code that compiles" (not (isLeft' sg))
+  closeSession conn "test" tokB "test"
+  Right _ <- hostCall env "delete_cell" ["uuid" .= broken]
+
+  -- TypeScript is checked the same way, when tsc is installed.
+  findExecutable "tsc" >>= \case
+    Nothing -> putStrLn "  skip TypeScript checks (no tsc on PATH)"
+    Just _ -> do
+      Right tpV <-
+        hostCall env "define_cell" ["name" .= ("TsPerson" :: Text), "description" .= ("A person." :: Text), "content_type" .= ("typescript-type" :: Text)]
+      let tp = asUuid (getField "uuid" tpV)
+      Right tgV <-
+        hostCall env "define_cell" ["name" .= ("tsGreet" :: Text), "description" .= ("Greets " <> UUID.toText tp :: Text), "content_type" .= ("typescript-value" :: Text)]
+      let tg = asUuid (getField "uuid" tgV)
+      Right tbV <-
+        hostCall env "define_cell" ["name" .= ("tsBroken" :: Text), "description" .= ("ill-typed" :: Text), "content_type" .= ("typescript-value" :: Text)]
+      let tb = asUuid (getField "uuid" tbV)
+      rt <- realize env False tg
+      check f ("realize typescript" <> either ((": " <>) . T.unpack) (const "") rt) (not (isLeft' rt))
+      tsHashes <- map (fromJust . cellBlob) <$> mapM (getCellOrFail conn) [tp, tg]
+      tsCompiled <- mapM doesFileExist [distFile h ext | h <- tsHashes, ext <- [".ts", ".d.ts"]]
+      check f "dist has .ts/.d.ts per blob" (and tsCompiled)
+      rtb <- realize env False tb
+      check f "realize fails when tsc rejects the code" (isLeft' rtb)
+      Right _ <- hostCall env "set_root" ["name" .= ("ts-main" :: Text), "cells" .= [tg]]
+      ct <- hostCall env "compile_root" ["name" .= ("ts-main" :: Text)]
+      check f ("compile_root typescript" <> either ((": " <>) . T.unpack) (const "") ct) (not (isLeft' ct))
+      tsRoot <- listDirectory (dist </> "ts-main")
+      check f "compile_root wrote .js/.d.ts for both modules" $
+        all (`elem` tsRoot) ["M_" <> T.unpack (unHash h) <> ext | h <- tsHashes, ext <- [".ts", ".js", ".d.ts"]]
+      Right _ <- hostCall env "delete_root" ["name" .= ("ts-main" :: Text)]
+      mapM_ (\u -> hostCall env "delete_cell" ["uuid" .= u]) [tb, tg, tp]
+
   -- Re-realizing is a no-op.
   Right rs2 <- realize env False greet
   check f "already realized: no new runs" (not (any rFresh rs2))
 
   -- Hermetic scope: greet's session can see Person but not 'other'.
   tok <- createSession conn "test" greet
-  let tools = hermeticTools conn tok
+  let tools = hermeticTools conn (dir </> "dist") tok
       hcall name args = toolRun (head [t | t <- tools, toolName t == name]) (KM.fromList args)
   seeP <- hcall "get_cell" [("id", String ("M_" <> unHash ph <> ".T"))]
   check f "hermetic get_cell by M_<hash>.T" (not (isLeft' seeP))
@@ -251,6 +313,17 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "exported module header" (("module M_" <> unHash gh <> " where") `T.isInfixOf` hs)
   void (pure ex)
 
+  -- Compiling a root.
+  cr <- hostCall env "compile_root" ["name" .= ("hs-main" :: Text)]
+  check f ("compile_root" <> either ((": " <>) . T.unpack) (const "") cr) (not (isLeft' cr))
+  rootFiles <- listDirectory (dist </> "hs-main")
+  check f "compile_root wrote .hs/.hi/.o for both modules" $
+    all (`elem` rootFiles) ["M_" <> T.unpack (unHash h) <> ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]]
+  Right _ <- hostCall env "set_root" ["name" .= ("beef" :: Text), "cells" .= [greet]]
+  clash <- hostCall env "compile_root" ["name" .= ("beef" :: Text)]
+  check f "compile_root refuses a name like a hash prefix" (isLeft' clash)
+  Right _ <- hostCall env "delete_root" ["name" .= ("beef" :: Text)]
+
   -- Updating Person unlinks Person's and greet's outputs.
   Right upd <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("A person with a name." :: Text)]
   check f "update reports invalidated cells" (getField "invalidated" upd /= Array mempty)
@@ -266,8 +339,13 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   stillThere <- blobExists conn gh
   check f "gc keeps rooted blob and its children" stillThere
   Right _ <- hostCall env "delete_root" ["name" .= ("hs-main" :: Text)]
-  dead <- gc conn "test"
+  Right deadV <- hostCall env "gc" []
+  let dead = case getField "deleted" deadV of
+        Array a -> [Hash t | String t <- V.toList a]
+        _ -> []
   check f "gc removes unrooted stale blobs" (gh `elem` dead && ph `elem` dead)
+  gone <- not <$> doesFileExist (distFile gh ".hs")
+  check f "gc removes their dist directories" gone
 
   -- Cycles are refused.
   cyc <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("needs " <> UUID.toText greet :: Text)]

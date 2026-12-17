@@ -24,13 +24,16 @@ import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Text.IO qualified as TIO
 import Data.UUID (UUID)
 import Data.UUID qualified as UUID
 import Djabba.Codegen
+import Djabba.Compile
 import Djabba.DB
 import Djabba.MCP
 import Djabba.Refs
 import Djabba.Types
+import System.IO (stderr)
 
 -- | Everything the inferior agent may see for a task cell.
 data Scope = Scope
@@ -173,8 +176,8 @@ blobView withContent b =
 hermeticToolNames :: [Text]
 hermeticToolNames = ["get_task", "lookup_cell", "get_cell", "submit"]
 
-hermeticTools :: Conn -> Text -> [Tool]
-hermeticTools conn token =
+hermeticTools :: Conn -> FilePath -> Text -> [Tool]
+hermeticTools conn dist token =
   [ Tool
       { toolName = "get_task"
       , toolDescription =
@@ -204,26 +207,33 @@ hermeticTools conn token =
       { toolName = "submit"
       , toolDescription =
           "Submit the source code of your declaration. It is validated (references must be to \
-          \dependencies in scope; the required identifier must be defined). On error, fix the source \
+          \dependencies in scope; the required identifier must be defined) and compiled (Haskell with \
+          \ghc, TypeScript with tsc). On error, fix the source \
           \and submit again. The last successful submission is the one used."
       , toolSchema = schemaObject [("source", pString "The declaration's source code")] ["source"]
       , toolRun = \args -> withScope $ \sc -> case reqArg "source" args of
           Left e -> pure (Left e)
           Right src -> case assemble (cellContentType (scTask sc)) (scResolver sc) src of
             Left e -> pure (Left ("rejected: " <> e))
-            Right asm -> do
-              submitToSession conn ("hermetic:" <> token) token src
-              pure . Right $
-                object
-                  [ "accepted" .= True
-                  , "generated_blob_content" .= asmContent asm
-                  , "children" .= asmChildren asm
-                  , "next" .= ("You are done. Reply with a one-line summary." :: Text)
-                  ]
+            Right asm ->
+              checkCandidate logger conn dist (asmMediaType asm) (TE.encodeUtf8 (asmContent asm)) (asmChildren asm) >>= \case
+                Left e -> pure (Left ("rejected: does not compile:\n" <> e))
+                Right _ -> do
+                  submitToSession conn ("hermetic:" <> token) token src
+                  pure . Right $
+                    object
+                      [ "accepted" .= True
+                      , "generated_blob_content" .= asmContent asm
+                      , "children" .= asmChildren asm
+                      , "next" .= ("You are done. Reply with a one-line summary." :: Text)
+                      ]
       }
   ]
   where
     withScope k = loadScope conn token >>= either (pure . Left) k
+
+    -- stdout is the MCP channel.
+    logger = TIO.hPutStrLn stderr . ("djabba: " <>)
 
     lookupBrief sc raw =
       lookupInScope conn sc raw >>= \case
@@ -264,7 +274,7 @@ inferiorSystemPrompt =
     , "   need their exact definitions."
     , "2. Write the declaration following the task's `how_to_write_it` instructions."
     , "   Other cells are referred to by blob hash, e.g. M_<hash>.x or M_<hash>.T."
-    , "3. Call submit with the source. If it is rejected, fix it and submit again."
+    , "3. Call submit with the source. It is compiled; if it is rejected, fix it and submit again."
     , "4. Once accepted, reply with a one-line summary and stop."
     , "Do not ask questions; make reasonable choices and note them in a code comment."
     ]
@@ -290,5 +300,5 @@ taskPrompt conn token =
               ]
 
 -- | Serve the hermetic MCP for one session on stdio.
-runHermetic :: Conn -> Text -> IO ()
-runHermetic conn token = runServer "djabba-hermetic" hermeticInstructions (hermeticTools conn token)
+runHermetic :: Conn -> FilePath -> Text -> IO ()
+runHermetic conn dist token = runServer "djabba-hermetic" hermeticInstructions (hermeticTools conn dist token)

@@ -15,6 +15,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.UUID (UUID)
 import Data.UUID qualified as UUID
+import Djabba.Compile
 import Djabba.DB
 import Djabba.Export
 import Djabba.Graph
@@ -58,7 +59,7 @@ cellView conn c = do
       ]
 
 hostTools :: Env -> [Tool]
-hostTools env@Env {envConn = conn, envActor = actor} =
+hostTools env@Env {envConn = conn, envActor = actor, envDist = dist} =
   [ Tool
       { toolName = "define_cell"
       , toolDescription =
@@ -188,7 +189,9 @@ hostTools env@Env {envConn = conn, envActor = actor} =
       { toolName = "realize_cell"
       , toolDescription =
           "Realize a cell into a blob: runs a hermetic inferior agent for each unrealized cell in its \
-          \dependency closure, in topological order. Blocks until done."
+          \dependency closure, in topological order. Haskell is compiled with ghc (TypeScript with tsc, \
+          \if installed) under the dist directory, and code that does not compile is not stored. \
+          \Blocks until done."
       , toolSchema =
           schemaObject
             [ ("uuid", pString "Cell UUID")
@@ -299,11 +302,29 @@ hostTools env@Env {envConn = conn, envActor = actor} =
                 pure (Right (object ["files" .= files]))
       }
   , Tool
+      { toolName = "compile_root"
+      , toolDescription =
+          "Compile a root: write its blobs and all their descendants into <dist>/<root name>/ and \
+          \compile the Haskell modules there with `ghc --make -j` (.hi and .o files) and the \
+          \TypeScript modules with `tsc` (.js and .d.ts files)."
+      , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
+      , toolRun = \a -> either (pure . Left) id $ do
+          name <- reqArg "name" a
+          pure $
+            getRoot conn name >>= \case
+              Nothing -> pure (Left ("no such root: " <> name))
+              Just r -> compileRoot conn actor dist r
+      }
+  , Tool
       { toolName = "gc"
       , toolDescription =
-          "Delete blobs not reachable from any root or any cell's current output/asset links."
+          "Delete blobs not reachable from any root or any cell's current output/asset links, and \
+          \their directories under the dist directory."
       , toolSchema = schemaObject [] []
-      , toolRun = \_ -> Right . (\hs -> object ["deleted" .= hs]) <$> gc conn actor
+      , toolRun = \_ -> do
+          dead <- gc conn actor
+          mapM_ (removeBlobDist dist) dead
+          pure (Right (object ["deleted" .= dead]))
       }
   , Tool
       { toolName = "audit_log"

@@ -16,12 +16,15 @@ import Djabba.Inferior
 import Djabba.MCP (Tool (..))
 import Djabba.Realize
 import Options.Applicative
+import System.Directory (makeAbsolute)
 import System.Environment (lookupEnv)
 import System.Exit (exitFailure)
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 
 data Global = Global
   { gDb :: Maybe FilePath
+  , gDist :: Maybe FilePath
   , gInferior :: InferiorConfig
   }
 
@@ -31,24 +34,28 @@ data Command
   | Call Text (Maybe String)
   | Tools
   | Audit (Maybe Int)
+  | Compile Text
 
 main :: IO ()
 main = do
   (g, cmd) <- execParser (info (((,) <$> globalP <*> commandP) <**> helper) (fullDesc <> header "djabba"))
   dbPath <- maybe (maybe "djabba.db" id <$> lookupEnv "DJABBA_DB") pure (gDb g)
+  dist <- makeAbsolute =<< maybe (maybe (takeDirectory dbPath </> "djabba-dist") id <$> lookupEnv "DJABBA_DIST") pure (gDist g)
   bracket (openDB dbPath) closeDB $ \conn -> do
     let env =
           Env
             { envConn = conn
-            , envRunInferior = claudeRunner (gInferior g) dbPath
+            , envRunInferior = claudeRunner (gInferior g) dbPath dist
+            , envDist = dist
             , envActor = "host"
             , envLog = hPutStrLn stderr . ("djabba: " <>) . T.unpack
             }
     case cmd of
       HostMcp -> runHost env
-      HermeticMcp token -> runHermetic conn token
+      HermeticMcp token -> runHermetic conn dist token
       Tools -> forM_ (hostTools env) $ \t -> TIO.putStrLn (toolName t <> "\n    " <> toolDescription t)
       Audit lim -> runTool env "audit_log" (maybe mempty (\n -> KM.singleton "limit" (A.toJSON n)) lim)
+      Compile root -> runTool env {envActor = "cli"} "compile_root" (KM.singleton "name" (A.toJSON root))
       Call name margs -> do
         args <- case margs of
           Nothing -> pure mempty
@@ -74,6 +81,7 @@ globalP :: Parser Global
 globalP =
   Global
     <$> optional (strOption (long "db" <> metavar "PATH" <> help "SQLite database (default $DJABBA_DB or ./djabba.db)"))
+    <*> optional (strOption (long "dist" <> metavar "DIR" <> help "Where code is compiled (default $DJABBA_DIST or djabba-dist next to the database)"))
     <*> inferiorP
 
 inferiorP :: Parser InferiorConfig
@@ -108,6 +116,12 @@ commandP =
                   <*> optional (strArgument (metavar "JSON" <> help "Arguments as a JSON object, or - for stdin"))
               )
               (progDesc "Call a host MCP tool from the command line")
+          )
+        <> command
+          "compile"
+          ( info
+              (Compile <$> strArgument (metavar "ROOT" <> help "Root name"))
+              (progDesc "Compile a root's modules into <dist>/ROOT/ (ghc --make -j; tsc)")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
         <> command

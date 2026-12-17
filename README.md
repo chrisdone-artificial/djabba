@@ -17,7 +17,7 @@ cabal test
 nix build           # ./result/bin/djabba (finds the pinned `claude` if none is on PATH)
 ```
 
-The dev shell provides GHC, cabal, HLS, sqlite and `claude` (from
+The dev shell provides GHC, cabal, HLS, sqlite, `tsc` and `claude` (from
 `github:sadjow/claude-code-nix`).
 
 To use the host MCP from your own Claude Code session:
@@ -33,9 +33,11 @@ djabba tools                                   # list them
 djabba call define_cell '{"name":"Shape","description":"…","content_type":"haskell-type"}'
 djabba --model sonnet call realize_cell '{"uuid":"…"}'
 djabba audit -n 20
+djabba compile hs-main                         # build a root into djabba-dist/hs-main/
 ```
 
-Global options: `--db PATH` (default `$DJABBA_DB` or `./djabba.db`), and for
+Global options: `--db PATH` (default `$DJABBA_DB` or `./djabba.db`),
+`--dist DIR` (default `$DJABBA_DIST` or `djabba-dist` next to the database), and for
 inferior agents `--claude EXE`, `--model`, `--bare`/`--no-bare`,
 `--max-budget-usd`, `--timeout SECS`, `--pass-env VAR`, `--log-dir DIR`.
 
@@ -106,9 +108,52 @@ topological sort) and, for each unrealized cell, dependencies first:
      `ANTHROPIC_API_KEY` is set;
    * a whitelisted environment, with `ENABLE_TOOL_SEARCH=false` and
      `ENABLE_CLAUDEAI_MCP_SERVERS=false`;
-4. re-validates the agent's submission, stores the blob and links it as the
-   cell's output, then closes the session. If the cell changed meanwhile,
-   the result is discarded.
+4. re-validates the agent's submission, compiles it (see below), stores the
+   blob and links it as the cell's output, then closes the session. If the
+   cell changed meanwhile, the result is discarded.
+
+## Compiling
+
+Code is compiled before it is stored. Code that does not compile is never
+stored, and the realization fails.
+
+Each blob is compiled in its own directory under the dist directory, named
+by its hash and filed under the hash's first four characters:
+
+```
+djabba-dist/2b66/2b66c805…/M_2b66c805….hs    the source, with its module header
+djabba-dist/2b66/2b66c805…/M_2b66c805….hi    what `ghc -c` made of it
+djabba-dist/2b66/2b66c805…/M_2b66c805….o
+```
+
+* Haskell is compiled with `ghc -c`. It finds the dependencies' `.hi` files
+  through one `-i` flag per blob it depends on. Only the `base` package is
+  visible. `ghc` must be on `PATH`.
+* TypeScript is type-checked with `tsc`, which leaves a `M_<hash>.d.ts`
+  (and a `tsconfig.json` whose `rootDirs` lets `./M_<hash>` imports resolve
+  across the blobs' directories). If `tsc` is not on `PATH`, TypeScript is
+  stored unchecked.
+* CSS and opaque blobs are not checked.
+
+The check runs twice: when the inferior agent calls `submit`, so that it
+sees the compiler's errors and can fix them, and again before the blob is
+stored. The second is free when the first has passed, because a blob whose
+compiled files exist is not compiled again. A dependency whose directory is
+missing is compiled first.
+
+`gc` also removes the dist directories of the blobs it deletes.
+
+### Compiling a root
+
+`djabba compile ROOT` (the `compile_root` tool) writes the root's blobs
+and all their descendants into `djabba-dist/ROOT/` and compiles them there:
+the Haskell modules with `ghc --make -j` (leaving `.hi` and `.o` files),
+the TypeScript modules with `tsc` (leaving `.js` and `.d.ts` files). Files
+that have not changed are left alone, so a second compile only does what is
+new. Nothing is linked: no module is a `Main`.
+
+A root named like a hash prefix (four hex characters) cannot be compiled,
+since its directory would clash.
 
 ### Hermetic MCP tools
 
@@ -119,21 +164,18 @@ and their assets.
   how to write it)
 * `lookup_cell {id}`: brief metadata by UUID, hash, or `M_…`/`C_…` reference
 * `get_cell {id}`: full metadata plus the dependency's generated source
-* `submit {source}`: validate and record the declaration; resubmit on error
+* `submit {source}`: validate, compile and record the declaration; resubmit on error
 
 ### Host MCP tools
 
 `define_cell`, `update_cell`, `get_cell`, `list_cells`, `delete_cell`,
 `cell_graph`, `realize_cell`, `put_blob`, `get_blob`, `set_root`,
-`delete_root`, `list_roots`, `export_root`, `gc`, `audit_log`.
+`delete_root`, `list_roots`, `export_root`, `compile_root`, `gc`, `audit_log`.
 
 ## Limits
 
 * Without `ANTHROPIC_API_KEY`, `--bare` is off (it never reads OAuth
   credentials), so Claude Code's org-managed built-in plugins still load.
   The agent still has no built-in tools and no other MCP servers.
-* Submissions are checked for scope and for defining `x`/`T`, but are not
-  compiled. A typecheck step (e.g. `ghc -fno-code` over the exported
-  closure) would be a natural next check before accepting.
 * `realize_cell` runs agents one at a time and blocks the host MCP while
   it runs.

@@ -18,14 +18,14 @@
         claude = claude-code.packages.${system}.default;
         djabba-unwrapped = pkgs.haskell.lib.justStaticExecutables
           (hpkgs.callCabal2nix "djabba" (pkgs.lib.cleanSource ./.) { });
-        # Inferior agents run `claude`; fall back to the pinned one if the
-        # user's PATH has none.
+        # Inferior agents run `claude`, and realized code is compiled with
+        # `ghc` and `tsc`; fall back to pinned ones if the user's PATH has none.
         djabba = pkgs.symlinkJoin {
           name = "djabba";
           paths = [ djabba-unwrapped ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
-            wrapProgram $out/bin/djabba --suffix PATH : ${claude}/bin
+            wrapProgram $out/bin/djabba --suffix PATH : ${pkgs.lib.makeBinPath [ claude hpkgs.ghc pkgs.typescript ]}
           '';
         };
       in {
@@ -43,6 +43,7 @@
             hpkgs.haskell-language-server
             hpkgs.ormolu
             pkgs.sqlite
+            pkgs.typescript
             claude
           ];
         };
