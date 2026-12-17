@@ -91,3 +91,7 @@ djabba compile command which accepts a root. if the root is pointing
 to a haskell blob, then compile all the modules in the dependency
 graph with ghc to an output file called djabba-dist/$root_name/,
 enable GHC parallelism via -j. similar story for TypeScript where viable
+
+the `compile_root` command will create, for Haskell, a `Main.hs` file
+which imports the root hash from the right module, and sets main =
+M_foo.x, and builds a binary called the name of the root.
