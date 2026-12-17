@@ -34,6 +34,7 @@ djabba tools                                   # list them
 djabba call define_cell '{"name":"Shape","description":"…","content_type":"haskell-type"}'
 djabba --model sonnet call realize_cell '{"uuid":"…"}'
 djabba audit -n 20
+djabba realize-root hs-main                    # realize a root's cells, then repoint it
 djabba compile hs-main                         # build a root into djabba-dist/hs-main/
 ```
 
@@ -149,7 +150,30 @@ missing is compiled first.
 
 `gc` also removes the dist directories of the blobs it deletes.
 
+### Realizing a root
+
+`djabba realize-root ROOT` (the `realize_root` tool) realizes every cell
+the root records, and all they depend on, one cell at a time, and then
+points the root at those cells' current outputs: what you want after
+changing a cell, which leaves the root on the old blobs. Progress goes to
+stderr, one line as each cell starts and one as it finishes:
+
+```
+djabba: realizing f1e3daac-… (mimeType)
+djabba: realized f1e3daac-… (mimeType) -> 9c0d…
+djabba: root graph -> 2f41…, 77ab…
+```
+
+If a cell fails, the root is left as it was; the cells realized before it
+stay realized, so running it again carries on from there. A root that
+holds blobs besides its cells' outputs (given to `set_root` as `blobs`) is
+refused, since it would lose them.
+
 ### Compiling a root
+
+A root that is out of date is not compiled: if a cell it records is
+unrealized, deleted, or has an output that is not one of the root's blobs,
+`compile` refuses and names the cells. `realize-root` brings it up to date.
 
 `djabba compile ROOT` (the `compile_root` tool) builds the root's blobs
 and all their descendants into `djabba-dist/ROOT/`.
@@ -229,7 +253,7 @@ and their assets.
 ### Host MCP tools
 
 `define_cell`, `update_cell`, `get_cell`, `list_cells`, `delete_cell`,
-`cell_graph`, `realize_cell`, `put_blob`, `get_blob`, `set_root`,
+`cell_graph`, `realize_cell`, `realize_root`, `put_blob`, `get_blob`, `set_root`,
 `delete_root`, `list_roots`, `export_root`, `compile_root`, `export`, `import`,
 `lock`, `gc`, `audit_log`.
 

@@ -447,6 +447,26 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "import updates a changed cell" (arr "updated" imp3 == [String (UUID.toText person)] && edited == Just "PersonEdited")
   -- Editing a realized cell in the file, leaving its old hash there.
   let editedFile = dir </> "edited.yaml"
+  Right _ <- realize env False greet
+  Right _ <- hostCall env "set_root" ["name" .= ("rr" :: Text), "cells" .= [greet]]
+  Just rrOld <- getRoot conn "rr"
+  Right _ <- hostCall env "update_cell" ["uuid" .= person, "description" .= ("A person, renamed." :: Text)]
+  greetStale <- getCellOrFail conn greet
+  staleCompile <- hostCall env "compile_root" ["name" .= ("rr" :: Text)]
+  check f "compile_root refuses a root whose cell is not realized" $
+    either ("is not realized" `T.isInfixOf`) (const False) staleCompile
+  rr <- hostCall env "realize_root" ["name" .= ("rr" :: Text)]
+  Just rrNew <- getRoot conn "rr"
+  greetNow <- getCellOrFail conn greet
+  check f "realize_root realizes the root's cells and repoints it" $
+    not (isLeft' rr)
+      && isNothing (cellBlob greetStale)
+      && fmap (: []) (cellBlob greetNow) == Just (rootBlobs rrNew)
+      && rootCells rrNew == [greet]
+      && rootUpdatedAt rrNew > rootUpdatedAt rrOld
+  noRoot <- hostCall env "realize_root" ["name" .= ("nope" :: Text)]
+  check f "realize_root refuses an unknown root" (isLeft' noRoot)
+  Right _ <- hostCall env "delete_root" ["name" .= ("rr" :: Text)]
   reRealized <- realize env False greet
   lockText <- TIO.readFile (dir </> "djabba.lock.yaml")
   lockCells <- listCells conn

@@ -9,7 +9,8 @@ import Data.Aeson (Value, object, toJSON, (.=))
 import Data.ByteString.Base64 qualified as B64
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Control.Monad (forM)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -34,6 +35,19 @@ hostInstructions =
     , "inferior agents to generate code; the output blob refers to dependencies by blob hash."
     , "Roots name sets of blobs to keep (gc deletes the rest) and export."
     ]
+
+-- | Why a root no longer matches the cells it records: one line for each
+-- cell that is gone, unrealized, or whose output is not among the root's
+-- blobs. Empty if the root is up to date.
+rootStale :: Conn -> Root -> IO [Text]
+rootStale conn r = fmap catMaybes . forM (rootCells r) $ \u ->
+  let cell c = "cell " <> UUID.toText u <> maybe "" (\x -> " (" <> cellName x <> ")") c
+   in getCell conn u >>= \mc -> pure $ case (mc, mc >>= cellBlob) of
+        (Nothing, _) -> Just (cell mc <> " no longer exists")
+        (_, Nothing) -> Just (cell mc <> " is not realized")
+        (_, Just h)
+          | h `elem` rootBlobs r -> Nothing
+          | otherwise -> Just (cell mc <> " now has output " <> unHash h <> ", which the root does not hold")
 
 parseUuid :: Text -> Either Text UUID
 parseUuid t = maybe (Left ("not a UUID: " <> t)) Right (UUID.fromText (T.strip t))
@@ -272,6 +286,18 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
           pure $ fmap toJSON <$> setRoot conn actor name cells blobs
       }
   , Tool
+      { toolName = "realize_root"
+      , toolDescription =
+          "Realize every cell a root records, and all they depend on, one cell at a time (as \
+          \realize_cell does), then point the root at those cells' current outputs. If a cell \
+          \fails, the root is left as it was. Refused for a root that holds blobs besides its \
+          \cells' outputs. Blocks until done."
+      , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
+      , toolRun = \a -> either (pure . Left) id $ do
+          name <- reqArg "name" a
+          pure $ fmap (\(root, rs) -> object ["root" .= root, "realized" .= rs]) <$> realizeRoot env name
+      }
+  , Tool
       { toolName = "delete_root"
       , toolDescription = "Delete a named root. Its blobs become garbage unless otherwise reachable."
       , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
@@ -360,14 +386,23 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
           \with `ghc --make -j`. TypeScript: generates a main.ts that calls the `x` of the root's \
           \TypeScript blob (exactly one, a function of no arguments), compiles to .js with `tsc`, \
           \bundles it into bundle.js if `esbuild` is installed, and writes an index.html that \
-          \loads the script."
+          \loads the script. Refused if a cell the root records is unrealized, deleted, or has an \
+          \output that is not one of the root's blobs: realize_root brings the root up to date."
       , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
       , toolRun = \a -> either (pure . Left) id $ do
           name <- reqArg "name" a
           pure $
             getRoot conn name >>= \case
               Nothing -> pure (Left ("no such root: " <> name))
-              Just r -> compileRoot conn actor build r
+              Just r ->
+                rootStale conn r >>= \case
+                  [] -> compileRoot conn actor build r
+                  stale ->
+                    pure . Left $
+                      "root "
+                        <> name
+                        <> " is out of date; run realize_root (or set_root) first:\n"
+                        <> T.intercalate "\n" (map ("  " <>) stale)
       }
   , Tool
       { toolName = "gc"

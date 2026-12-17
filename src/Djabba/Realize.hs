@@ -3,6 +3,7 @@ module Djabba.Realize
   ( Env (..)
   , Realized (..)
   , realize
+  , realizeRoot
   , claudeRunner
   ) where
 
@@ -70,8 +71,40 @@ realize env@Env {..} force uuid = do
         Just h -> go (Realized u (cellName c) h False : acc) us
         Nothing ->
           realizeOne env c >>= \case
-            Left e -> pure (Left ("realizing " <> UUID.toText u <> " (" <> cellName c <> "): " <> e))
-            Right h -> go (Realized u (cellName c) h True : acc) us
+            Left e -> do
+              envLog ("failed " <> UUID.toText u <> " (" <> cellName c <> ")")
+              pure (Left ("realizing " <> UUID.toText u <> " (" <> cellName c <> "): " <> e))
+            Right h -> do
+              envLog ("realized " <> UUID.toText u <> " (" <> cellName c <> ") -> " <> unHash h)
+              go (Realized u (cellName c) h True : acc) us
+
+-- | Realize every cell a root records, with all they depend on, one cell
+-- at a time, and then point the root at the cells' current outputs. If
+-- any cell fails the root is left as it was (cells realized before the
+-- failure stay realized).
+--
+-- The root comes to hold exactly its cells' outputs, so a root that also
+-- holds blobs given to it directly is refused rather than lose them.
+realizeRoot :: Env -> Text -> IO (Either Text (Root, [Realized]))
+realizeRoot env@Env {..} name =
+  getRoot envConn name >>= \case
+    Nothing -> pure (Left ("no such root: " <> name))
+    Just root
+      | null (rootCells root) -> pure (Left ("root " <> name <> " records no cells; give set_root its cells first"))
+      | length (rootBlobs root) > length (rootCells root) ->
+          pure (Left ("root " <> name <> " holds blobs besides its cells' outputs; repoint it with set_root"))
+      | otherwise -> go (rootCells root) [] (rootCells root)
+  where
+    go cells acc [] =
+      setRoot envConn envActor name cells [] >>= \case
+        Left e -> pure (Left e)
+        Right root -> do
+          envLog ("root " <> name <> " -> " <> T.intercalate ", " (map unHash (rootBlobs root)))
+          pure (Right (root, reverse acc))
+    go cells acc (u : us) =
+      realize env False u >>= \case
+        Left e -> pure (Left e)
+        Right rs -> go cells (reverse [x | x <- rs, rCell x `notElem` map rCell acc] ++ acc) us
 
 -- | Spawn one inferior agent for one cell whose dependencies are realized.
 realizeOne :: Env -> Cell -> IO (Either Text Hash)

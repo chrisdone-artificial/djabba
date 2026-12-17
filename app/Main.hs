@@ -38,6 +38,7 @@ data Command
   | Tools
   | Audit (Maybe Int)
   | Compile Text
+  | RealizeRoot Text
   | Export (Maybe FilePath)
   | Import (Maybe FilePath)
   | Lock (Maybe FilePath)
@@ -65,6 +66,7 @@ main = do
       Tools -> forM_ (hostTools env) $ \t -> TIO.putStrLn (toolName t <> "\n    " <> toolDescription t)
       Audit lim -> runTool env "audit_log" (maybe mempty (\n -> KM.singleton "limit" (A.toJSON n)) lim)
       Compile root -> runTool env {envActor = "cli"} "compile_root" (KM.singleton "name" (A.toJSON root))
+      RealizeRoot root -> runTool env {envActor = "cli"} "realize_root" (KM.singleton "name" (A.toJSON root))
       Export path -> runTool env {envActor = "cli"} "export" (pathArg path)
       Import path -> runTool env {envActor = "cli"} "import" (pathArg path)
       Lock path -> runTool env {envActor = "cli"} "lock" (pathArg path)
@@ -136,6 +138,12 @@ commandP =
           ( info
               (Compile <$> strArgument (metavar "ROOT" <> help "Root name"))
               (progDesc "Compile a root into <dist>/ROOT/: an executable named ROOT for Haskell (ghc --make -j); main.js, bundle.js and index.html for TypeScript (tsc, esbuild)")
+          )
+        <> command
+          "realize-root"
+          ( info
+              (RealizeRoot <$> strArgument (metavar "ROOT" <> help "Root name"))
+              (progDesc "Realize the root's cells and all they depend on, one at a time, printing progress to stderr, then point the root at their outputs")
           )
         <> command
           "export"
