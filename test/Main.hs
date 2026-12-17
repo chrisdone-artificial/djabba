@@ -361,8 +361,8 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   cr <- hostCall env "compile_root" ["name" .= ("hs-prog" :: Text)]
   check f ("compile_root" <> either ((": " <>) . T.unpack) (const "") cr) (not (isLeft' cr))
   rootFiles <- listDirectory (dist </> "hs-prog")
-  check f "compile_root wrote .hs/.hi/.o for the modules" $
-    all (`elem` rootFiles) ("Main.hs" : ["M_" <> T.unpack (unHash h) <> ext | h <- [ph, gh], ext <- [".hs", ".hi", ".o"]])
+  check f "compile_root wrote Main.hs and did not copy the modules" $
+    "Main.hs" `elem` rootFiles && not (any ((== "M_") . take 2) rootFiles)
   ran <- try (readProcess (dist </> "hs-prog" </> "hs-prog") [] "") :: IO (Either SomeException String)
   check f ("compiled executable runs: " <> show ran) (either (const False) ("hi T {name = \"Ada\", age = 36}" `T.isInfixOf`) (fmap T.pack ran))
   Right _ <- hostCall env "delete_root" ["name" .= ("hs-prog" :: Text)]

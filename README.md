@@ -151,16 +151,17 @@ missing is compiled first.
 
 ### Compiling a root
 
-`djabba compile ROOT` (the `compile_root` tool) writes the root's blobs
-and all their descendants into `djabba-dist/ROOT/` and compiles them there.
-Files that have not changed are left alone, so a second compile only does
-what is new.
+`djabba compile ROOT` (the `compile_root` tool) builds the root's blobs
+and all their descendants into `djabba-dist/ROOT/`.
 
 * Haskell: a `Main.hs` is generated that imports the module of the root's
   blob and sets `main = M_<hash>.x`. `ghc --make -j` then builds the
-  executable `djabba-dist/ROOT/ROOT`. The root must hold exactly one Haskell
+  executable `djabba-dist/ROOT/ROOT`. The modules are not copied: GHC is
+  given each blob's own dist directory with `-i`, so it reuses the `.hi`
+  and `.o` files that realize produced and compiles only `Main.hs`. The root must hold exactly one Haskell
   blob, and its `x` must be an `IO` action.
-* TypeScript: a `main.ts` is generated that imports the module of the
+* TypeScript: the modules are written into `djabba-dist/ROOT/` (files
+  that have not changed are left alone), a `main.ts` is generated that imports the module of the
   root's blob and calls `M_<hash>.x()`, and `tsc` compiles everything to
   `.js`. The root must hold exactly one TypeScript blob, and its `x` must
   be a function of no arguments. If `esbuild` is on `PATH`, it bundles

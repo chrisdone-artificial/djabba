@@ -198,15 +198,16 @@ checkRootName name
   where
     ok ch = isAlphaNum ch || ch `elem` ("-_." :: String)
 
--- | Compile a root: write its blobs and all their descendants into
--- @\<dist\>/\<root name\>/@ and compile them there.
+-- | Compile a root into @\<dist\>/\<root name\>/@.
 --
 -- Haskell: a @Main.hs@ is generated whose @main@ is the @x@ of the root's
 -- Haskell blob (there must be exactly one, and its @x@ must be an @IO@
 -- action), and @ghc --make -j@ builds an executable named after the root,
--- linked with the threaded runtime.
+-- linked with the threaded runtime. The modules are not copied: GHC is
+-- pointed at each blob's own dist directory with @-i@, so what realize
+-- compiled is reused.
 --
--- TypeScript: a @main.ts@ is generated that calls the @x@ of the root's
+-- TypeScript: the modules are written into the root's directory, a @main.ts@ is generated that calls the @x@ of the root's
 -- TypeScript blob (there must be exactly one, and its @x@ must be callable
 -- with no arguments) and @tsc@ compiles everything to @.js@. If @esbuild@
 -- is on @PATH@ it bundles @main.js@, the modules and any npm packages they
@@ -223,15 +224,18 @@ compileRoot conn actor build root = runExceptT $ do
       hsFiles = named "text/x-haskell"
       tsFiles = named "text/typescript"
       stem = takeWhile (/= '.')
+      isHs b = blobMediaType b == "text/x-haskell"
+      -- Haskell is compiled where realize put it, not copied here.
+      copied = [f | f@(b, _) <- files, not (isHs b)]
   liftIO $ do
     createDirectoryIfMissing True dir
     -- Drop what earlier compiles of this root left for blobs no longer in it.
     old <- listDirectory dir
     forM_ old $ \f ->
-      when (take 2 f `elem` ["M_", "C_"] && stem f `notElem` [stem name | (_, (name, _, _)) <- files]) $
+      when (take 2 f `elem` ["M_", "C_"] && stem f `notElem` [stem name | (_, (name, _, _)) <- copied]) $
         removePathForcibly (dir </> f)
     -- Only touch files that changed, so the compilers can skip the rest.
-    forM_ files $ \(b, (name, text, binary)) -> do
+    forM_ copied $ \(b, (name, text, binary)) -> do
       let bytes = maybe (TE.encodeUtf8 text) (const (blobContent b)) binary
           path = dir </> name
       same <- doesFileExist path >>= \e -> if e then (== bytes) <$> BS.readFile path else pure False
@@ -254,7 +258,13 @@ compileRoot conn actor build root = runExceptT $ do
       , ""
       , "main = " <> entry <> ".x"
       ]
-    liftIO (run "ghc" (ghcFlags build ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i", "-i.", "-o", exe, "Main.hs"] ++ map stem hsFiles) dir) >>= \case
+    -- The modules stay in their own dist directories, which realize has
+    -- usually compiled already; GHC finds them, and their .hi and .o,
+    -- through -i.
+    let hsBlobs = [blobHash b | b <- blobs, isHs b]
+        absBuild = build {buildDist = dist}
+    forM_ hsBlobs (ExceptT . ensureCompiled (const (pure ())) conn absBuild)
+    liftIO (run "ghc" (ghcFlags build ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i"] ++ ["-i" <> blobDistDir dist h | h <- hsBlobs] ++ ["-o", exe, "Main.hs"]) dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "ghc was not found on PATH"
@@ -322,5 +332,5 @@ compileRoot conn actor build root = runExceptT $ do
       , "executable" .= if null hsFiles then Nothing else Just (dir </> exe)
       , "typescript_modules" .= length tsFiles
       , "index_html" .= if null tsFiles then Nothing else Just (dir </> "index.html")
-      , "files" .= [dir </> name | (_, (name, _, _)) <- files]
+      , "files" .= [(if isHs b then blobDistDir dist (blobHash b) else dir) </> name | (b, (name, _, _)) <- files]
       ]
