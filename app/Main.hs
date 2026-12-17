@@ -6,9 +6,11 @@ import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Encode.Pretty qualified as AP
 import Data.ByteString.Lazy.Char8 qualified as BL
+import Data.List (nub)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Djabba.Compile (Build (..))
 import Djabba.DB (closeDB, openDB)
 import Djabba.Hermetic (runHermetic)
 import Djabba.Host
@@ -25,6 +27,7 @@ import System.IO (hPutStrLn, stderr)
 data Global = Global
   { gDb :: Maybe FilePath
   , gDist :: Maybe FilePath
+  , gGhcPackages :: [Text]
   , gInferior :: InferiorConfig
   }
 
@@ -41,18 +44,20 @@ main = do
   (g, cmd) <- execParser (info (((,) <$> globalP <*> commandP) <**> helper) (fullDesc <> header "djabba"))
   dbPath <- maybe (maybe "djabba.db" id <$> lookupEnv "DJABBA_DB") pure (gDb g)
   dist <- makeAbsolute =<< maybe (maybe (takeDirectory dbPath </> "djabba-dist") id <$> lookupEnv "DJABBA_DIST") pure (gDist g)
+  envPkgs <- maybe [] (T.words . T.pack) <$> lookupEnv "DJABBA_GHC_PACKAGES"
+  let build = Build dist (nub ("base" : envPkgs ++ gGhcPackages g))
   bracket (openDB dbPath) closeDB $ \conn -> do
     let env =
           Env
             { envConn = conn
-            , envRunInferior = claudeRunner (gInferior g) dbPath dist
-            , envDist = dist
+            , envRunInferior = claudeRunner (gInferior g) dbPath build
+            , envBuild = build
             , envActor = "host"
             , envLog = hPutStrLn stderr . ("djabba: " <>) . T.unpack
             }
     case cmd of
       HostMcp -> runHost env
-      HermeticMcp token -> runHermetic conn dist token
+      HermeticMcp token -> runHermetic conn build token
       Tools -> forM_ (hostTools env) $ \t -> TIO.putStrLn (toolName t <> "\n    " <> toolDescription t)
       Audit lim -> runTool env "audit_log" (maybe mempty (\n -> KM.singleton "limit" (A.toJSON n)) lim)
       Compile root -> runTool env {envActor = "cli"} "compile_root" (KM.singleton "name" (A.toJSON root))
@@ -82,6 +87,7 @@ globalP =
   Global
     <$> optional (strOption (long "db" <> metavar "PATH" <> help "SQLite database (default $DJABBA_DB or ./djabba.db)"))
     <*> optional (strOption (long "dist" <> metavar "DIR" <> help "Where code is compiled (default $DJABBA_DIST or djabba-dist next to the database)"))
+    <*> many (strOption (long "ghc-package" <> metavar "PKG" <> help "A package Haskell cells may import from, besides base (repeatable; also $DJABBA_GHC_PACKAGES, space-separated). GHC must have it."))
     <*> inferiorP
 
 inferiorP :: Parser InferiorConfig
@@ -121,7 +127,7 @@ commandP =
           "compile"
           ( info
               (Compile <$> strArgument (metavar "ROOT" <> help "Root name"))
-              (progDesc "Compile a root into <dist>/ROOT/: an executable named ROOT for Haskell (ghc --make -j); tsc for TypeScript")
+              (progDesc "Compile a root into <dist>/ROOT/: an executable named ROOT for Haskell (ghc --make -j); main.js, bundle.js and index.html for TypeScript (tsc, esbuild)")
           )
         <> command "tools" (info (pure Tools) (progDesc "List host tools"))
         <> command

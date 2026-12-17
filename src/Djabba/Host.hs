@@ -59,7 +59,7 @@ cellView conn c = do
       ]
 
 hostTools :: Env -> [Tool]
-hostTools env@Env {envConn = conn, envActor = actor, envDist = dist} =
+hostTools env@Env {envConn = conn, envActor = actor, envBuild = build} =
   [ Tool
       { toolName = "define_cell"
       , toolDescription =
@@ -307,14 +307,17 @@ hostTools env@Env {envConn = conn, envActor = actor, envDist = dist} =
           "Compile a root: write its blobs and all their descendants into <dist>/<root name>/ and \
           \compile them there. Haskell: generates a Main.hs whose main is the `x` of the root's \
           \Haskell blob (exactly one, an IO action) and builds an executable named after the root \
-          \with `ghc --make -j`. TypeScript: `tsc` (.js and .d.ts files)."
+          \with `ghc --make -j`. TypeScript: generates a main.ts that calls the `x` of the root's \
+          \TypeScript blob (exactly one, a function of no arguments), compiles to .js with `tsc`, \
+          \bundles it into bundle.js if `esbuild` is installed, and writes an index.html that \
+          \loads the script."
       , toolSchema = schemaObject [("name", pString "Root name")] ["name"]
       , toolRun = \a -> either (pure . Left) id $ do
           name <- reqArg "name" a
           pure $
             getRoot conn name >>= \case
               Nothing -> pure (Left ("no such root: " <> name))
-              Just r -> compileRoot conn actor dist r
+              Just r -> compileRoot conn actor build r
       }
   , Tool
       { toolName = "gc"
@@ -324,7 +327,7 @@ hostTools env@Env {envConn = conn, envActor = actor, envDist = dist} =
       , toolSchema = schemaObject [] []
       , toolRun = \_ -> do
           dead <- gc conn actor
-          mapM_ (removeBlobDist dist) dead
+          mapM_ (removeBlobDist (buildDist build)) dead
           pure (Right (object ["deleted" .= dead]))
       }
   , Tool

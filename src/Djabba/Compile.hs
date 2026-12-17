@@ -9,7 +9,8 @@
 --
 -- A root is compiled as a whole into @djabba-dist/\<root name\>/@.
 module Djabba.Compile
-  ( blobDistDir
+  ( Build (..)
+  , blobDistDir
   , checkCandidate
   , ensureCompiled
   , removeBlobDist
@@ -75,10 +76,22 @@ products dist c h =
 isCompiled :: FilePath -> Compiler -> Hash -> IO Bool
 isCompiled dist c h = and <$> mapM doesFileExist (products dist c h)
 
--- | Flags for every GHC run: no package environment files, and only
--- @base@ visible (what inferior agents are told they may import).
-ghcFlags :: [String]
-ghcFlags = ["-package-env", "-", "-hide-all-packages", "-package", "base", "-fdiagnostics-color=never", "-v0"]
+-- | Where and how code is compiled.
+data Build = Build
+  { buildDist :: FilePath
+  -- ^ The dist directory (@djabba-dist@).
+  , buildGhcPackages :: [Text]
+  -- ^ The packages Haskell code may import from. GHC must have them.
+  }
+
+-- | Flags for every GHC run: no package environment files, and only the
+-- configured packages visible (what inferior agents are told they may
+-- import from).
+ghcFlags :: Build -> [String]
+ghcFlags build =
+  ["-package-env", "-", "-hide-all-packages"]
+    ++ concat [["-package", T.unpack p] | p <- buildGhcPackages build]
+    ++ ["-fdiagnostics-color=never", "-v0"]
 
 tsOptions :: [(A.Key, Value)]
 tsOptions =
@@ -118,15 +131,16 @@ ofMediaType conn mt = filterM (fmap (maybe False ((== mt) . blobMediaType)) . ge
 -- they have not been already.
 --
 -- A missing @ghc@ is an error. A missing @tsc@ only skips the check.
-checkCandidate :: (Text -> IO ()) -> Conn -> FilePath -> Text -> ByteString -> [Hash] -> IO (Either Text Hash)
-checkCandidate logger conn dist0 mediaType content children = runExceptT $ do
+checkCandidate :: (Text -> IO ()) -> Conn -> Build -> Text -> ByteString -> [Hash] -> IO (Either Text Hash)
+checkCandidate logger conn build0 mediaType content children = runExceptT $ do
   let h = hashBytes content
   forM_ (compilerFor mediaType) $ \c -> do
-    dist <- liftIO (makeAbsolute dist0)
+    dist <- liftIO (makeAbsolute (buildDist build0))
+    let build = build0 {buildDist = dist}
     done <- liftIO (isCompiled dist c h)
     unless done $ do
       direct <- liftIO (ofMediaType conn mediaType children)
-      mapM_ (ExceptT . ensureCompiled logger conn dist) direct
+      mapM_ (ExceptT . ensureCompiled logger conn build) direct
       deps <- liftIO (ofMediaType conn mediaType =<< blobClosure conn children)
       let dir = blobDistDir dist h
           (file, text, _) = sourceFile h mediaType content
@@ -135,7 +149,7 @@ checkCandidate logger conn dist0 mediaType content children = runExceptT $ do
         createDirectoryIfMissing True dir
         BS.writeFile (dir </> file) (TE.encodeUtf8 text)
         case c of
-          Ghc -> run "ghc" (ghcFlags ++ ["-c", "-i"] ++ ["-i" <> blobDistDir dist d | d <- deps] ++ [file]) dir
+          Ghc -> run "ghc" (ghcFlags build ++ ["-c", "-i"] ++ ["-i" <> blobDistDir dist d | d <- deps] ++ [file]) dir
           Tsc -> do
             -- rootDirs makes `./M_<hash>` resolve across the blobs' directories.
             BL.writeFile (dir </> "tsconfig.json") . A.encode $
@@ -162,18 +176,21 @@ checkCandidate logger conn dist0 mediaType content children = runExceptT $ do
   pure h
 
 -- | Make sure a stored blob is compiled in the dist directory.
-ensureCompiled :: (Text -> IO ()) -> Conn -> FilePath -> Hash -> IO (Either Text ())
-ensureCompiled logger conn dist h =
+ensureCompiled :: (Text -> IO ()) -> Conn -> Build -> Hash -> IO (Either Text ())
+ensureCompiled logger conn build h =
   getBlob conn h >>= \case
     Nothing -> pure (Left ("no such blob: " <> unHash h))
-    Just b -> void <$> checkCandidate logger conn dist (blobMediaType b) (blobContent b) (blobChildren b)
+    Just b -> void <$> checkCandidate logger conn build (blobMediaType b) (blobContent b) (blobChildren b)
+
+writeText :: FilePath -> Text -> IO ()
+writeText path = BS.writeFile path . TE.encodeUtf8
 
 -- | Root names become directories next to the hash-prefix directories.
 checkRootName :: Text -> Either Text ()
 checkRootName name
   | T.null name || T.all (== '.') name || not (T.all ok name) =
       Left ("root name cannot be used as a directory name (use letters, digits, - _ .): " <> name)
-  | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
+  | name `elem` ["Main", "Main.hs", "Main.hi", "Main.o", "main.ts", "main.js", "main.d.ts", "bundle.js", "index.html", "node_modules", "tsconfig.json"] || any (`T.isPrefixOf` name) ["M_", "C_"] =
       Left ("root name clashes with a file in its own directory: " <> name)
   | T.length name == 4 && T.all isHexChar name =
       Left ("root name clashes with the hash-prefix directories in the dist directory: " <> name)
@@ -186,13 +203,19 @@ checkRootName name
 --
 -- Haskell: a @Main.hs@ is generated whose @main@ is the @x@ of the root's
 -- Haskell blob (there must be exactly one, and its @x@ must be an @IO@
--- action), and @ghc --make -j@ builds an executable named after the root.
+-- action), and @ghc --make -j@ builds an executable named after the root,
+-- linked with the threaded runtime.
 --
--- TypeScript: @tsc@ leaves @.js@ and @.d.ts@ files.
-compileRoot :: Conn -> Actor -> FilePath -> Root -> IO (Either Text Value)
-compileRoot conn actor dist0 root = runExceptT $ do
+-- TypeScript: a @main.ts@ is generated that calls the @x@ of the root's
+-- TypeScript blob (there must be exactly one, and its @x@ must be callable
+-- with no arguments) and @tsc@ compiles everything to @.js@. If @esbuild@
+-- is on @PATH@ it bundles @main.js@, the modules and any npm packages they
+-- import into @bundle.js@. An @index.html@ is written that loads
+-- @bundle.js@, or @main.js@ when there is no bundle.
+compileRoot :: Conn -> Actor -> Build -> Root -> IO (Either Text Value)
+compileRoot conn actor build root = runExceptT $ do
   ExceptT (pure (checkRootName (rootName root)))
-  dist <- liftIO (makeAbsolute dist0)
+  dist <- liftIO (makeAbsolute (buildDist build))
   let dir = dist </> T.unpack (rootName root)
   blobs <- liftIO (fmap catMaybes . mapM (getBlob conn) =<< blobClosure conn (rootBlobs root))
   let files = [(b, sourceFile (blobHash b) (blobMediaType b) (blobContent b)) | b <- blobs]
@@ -231,17 +254,60 @@ compileRoot conn actor dist0 root = runExceptT $ do
       , ""
       , "main = " <> entry <> ".x"
       ]
-    liftIO (run "ghc" (ghcFlags ++ ["--make", "-j", "-i", "-i.", "-o", exe, "Main.hs"] ++ map stem hsFiles) dir) >>= \case
+    liftIO (run "ghc" (ghcFlags build ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i", "-i.", "-o", exe, "Main.hs"] ++ map stem hsFiles) dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "ghc was not found on PATH"
+  -- Likewise for TypeScript: the app starts by calling the `x` of the
+  -- root's own TypeScript blob.
+  let tsRoots = [blobHash b | b <- blobs, blobHash b `elem` rootBlobs root, blobMediaType b == "text/typescript"]
   unless (null tsFiles) $ do
-    liftIO . BL.writeFile (dir </> "tsconfig.json") . A.encode $
-      object ["compilerOptions" .= object tsOptions, "files" .= tsFiles]
+    entry <- case tsRoots of
+      [h] -> pure ("M_" <> unHash h)
+      [] -> throwE "the root holds no TypeScript blob itself, so there is nothing to use as the entry point"
+      hs ->
+        throwE $
+          "the root holds several TypeScript blobs, so there is no single entry point: "
+            <> T.intercalate ", " (map unHash hs)
+    liftIO $ do
+      writeText (dir </> "main.ts") $
+        T.unlines ["import * as " <> entry <> " from \"./" <> entry <> "\";", "", entry <> ".x();"]
+      BL.writeFile (dir </> "tsconfig.json") . A.encode $
+        object ["compilerOptions" .= object tsOptions, "files" .= (tsFiles ++ ["main.ts"])]
     liftIO (run "tsc" ["-p", "tsconfig.json"] dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "tsc was not found on PATH; it is needed to compile TypeScript modules"
+    liftIO $ do
+      removePathForcibly (dir </> "bundle.js")
+      -- Browsers load modules by URL, so the imports need their extension.
+      let mods = [T.pack (stem f) | f <- tsFiles]
+          withExt js = foldr (\m -> T.replace ("\"./" <> m <> "\"") ("\"./" <> m <> ".js\"")) js mods
+      forM_ ("main" : map T.unpack mods) $ \m -> do
+        let path = dir </> m <.> "js"
+        js <- TE.decodeUtf8Lenient <$> BS.readFile path
+        writeText path (withExt js)
+    -- One file with everything in it, npm packages included, if we can.
+    bundled <-
+      liftIO (run "esbuild" ["main.js", "--bundle", "--format=esm", "--log-level=warning", "--define:process.env.NODE_ENV=\"production\"", "--outfile=bundle.js"] dir) >>= \case
+        Ok -> pure True
+        Failed e -> throwE e
+        Missing -> pure False
+    liftIO $ do
+      let script = if bundled then "bundle.js" else "main.js" :: Text
+      writeText (dir </> "index.html") $
+        T.unlines
+          [ "<!doctype html>"
+          , "<html>"
+          , "  <head>"
+          , "    <meta charset=\"utf-8\">"
+          , "    <title>" <> rootName root <> "</title>"
+          , "  </head>"
+          , "  <body>"
+          , "    <script type=\"module\" src=\"./" <> script <> "\"></script>"
+          , "  </body>"
+          , "</html>"
+          ]
   liftIO (audit conn actor ("compile root " <> rootName root <> " to " <> T.pack dir))
   pure $
     object
@@ -249,5 +315,6 @@ compileRoot conn actor dist0 root = runExceptT $ do
       , "haskell_modules" .= length hsFiles
       , "executable" .= if null hsFiles then Nothing else Just (dir </> exe)
       , "typescript_modules" .= length tsFiles
+      , "index_html" .= if null tsFiles then Nothing else Just (dir </> "index.html")
       , "files" .= [dir </> name | (_, (name, _, _)) <- files]
       ]

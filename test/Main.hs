@@ -19,6 +19,7 @@ import Data.UUID qualified as UUID
 import Data.Vector qualified as V
 import Djabba.Blob
 import Djabba.Codegen
+import Djabba.Compile (Build (..))
 import Djabba.DB
 import Djabba.Graph
 import Djabba.Hermetic
@@ -118,7 +119,7 @@ codegenTests f = do
 -- | A fake inferior agent: it uses the real hermetic tools. It asks for the
 -- task, substitutes the first direct dependency's reference into a canned
 -- source (keyed by cell name), and submits.
-fakeAgent :: Conn -> FilePath -> IORef Int -> Map.Map Text Text -> Text -> Text -> IO InferiorResult
+fakeAgent :: Conn -> Build -> IORef Int -> Map.Map Text Text -> Text -> Text -> IO InferiorResult
 fakeAgent conn dist counter sources token prompt = do
   modifyIORef counter (+ 1)
   let tools = hermeticTools conn dist token
@@ -173,13 +174,15 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           , ("broken", "x :: Int\nx = \"not an Int\"")
           , ("TsPerson", "export type T = { name: string };")
           , ("tsGreet", "export const x = (p: {dep}): string => \"hi \" + p.name;")
+          , ("tsMain", "export const x = (): void => { console.log({dep}({ name: \"Ada\" })); };")
           , ("tsBroken", "export const x: number = \"not a number\";")
           ]
-  let env =
+  let build = Build (dir </> "dist") ["base"]
+      env =
         Env
           { envConn = conn
-          , envRunInferior = fakeAgent conn (dir </> "dist") counter sources
-          , envDist = dir </> "dist"
+          , envRunInferior = fakeAgent conn build counter sources
+          , envBuild = build
           , envActor = "test"
           , envLog = const (pure ())
           }
@@ -214,7 +217,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
 
   -- Hermetic scope before realization: prompt fails because Person isn't realized.
   tok0 <- createSession conn "test" greet
-  p0 <- taskPrompt conn tok0
+  p0 <- taskPrompt conn build tok0
   check f "hermetic refuses unrealized deps" (isLeft' p0)
   closeSession conn "test" tok0 "test"
 
@@ -256,7 +259,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   brokenDir <- doesDirectoryExist (dist </> T.unpack (T.take 4 (unHash brokenHash)) </> T.unpack (unHash brokenHash))
   check f "ill-typed blob leaves no dist directory" (not brokenDir)
   tokB <- createSession conn "test" broken
-  let submitB src = toolRun (head [t | t <- hermeticTools conn dist tokB, toolName t == "submit"]) (KM.fromList [("source", String src)])
+  let submitB src = toolRun (head [t | t <- hermeticTools conn build tokB, toolName t == "submit"]) (KM.fromList [("source", String src)])
   sb <- submitB "x :: Int\nx = \"not an Int\""
   check f "hermetic submit reports the compile error" (either ("does not compile" `T.isInfixOf`) (const False) sb)
   sg <- submitB "x :: Int\nx = 7"
@@ -285,13 +288,36 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
       rtb <- realize env False tb
       check f "realize fails when tsc rejects the code" (isLeft' rtb)
       Right _ <- hostCall env "set_root" ["name" .= ("ts-main" :: Text), "cells" .= [tg]]
+      notEntry <- hostCall env "compile_root" ["name" .= ("ts-main" :: Text)]
+      check f "compile_root refuses a root whose x takes arguments" (isLeft' notEntry)
+      Right tmV <-
+        hostCall env "define_cell" ["name" .= ("tsMain" :: Text), "description" .= ("Greets Ada using " <> UUID.toText tg :: Text), "content_type" .= ("typescript-value" :: Text)]
+      let tm = asUuid (getField "uuid" tmV)
+      rtm <- realize env False tm
+      check f ("realize typescript main" <> either ((": " <>) . T.unpack) (const "") rtm) (not (isLeft' rtm))
+      tmh <- fromJust . cellBlob <$> getCellOrFail conn tm
+      Right _ <- hostCall env "set_root" ["name" .= ("ts-main" :: Text), "cells" .= [tm]]
       ct <- hostCall env "compile_root" ["name" .= ("ts-main" :: Text)]
       check f ("compile_root typescript" <> either ((": " <>) . T.unpack) (const "") ct) (not (isLeft' ct))
       tsRoot <- listDirectory (dist </> "ts-main")
-      check f "compile_root wrote .js/.d.ts for both modules" $
-        all (`elem` tsRoot) ["M_" <> T.unpack (unHash h) <> ext | h <- tsHashes, ext <- [".ts", ".js", ".d.ts"]]
+      check f "compile_root wrote .js for the modules, main.js and index.html" $
+        all (`elem` tsRoot) (["main.js", "index.html"] ++ ["M_" <> T.unpack (unHash h) <> ext | h <- tmh : tsHashes, ext <- [".ts", ".js"]])
+      mainJs <- T.pack <$> readFile (dist </> "ts-main" </> "main.js")
+      check f "main.js imports the root module with its extension and calls x" $
+        ("\"./M_" <> unHash tmh <> ".js\"") `T.isInfixOf` mainJs && ("M_" <> unHash tmh <> ".x()") `T.isInfixOf` mainJs
+      html <- T.pack <$> readFile (dist </> "ts-main" </> "index.html")
+      esbuild <- findExecutable "esbuild"
+      let script = maybe "main.js" (const "bundle.js") esbuild
+      check f ("index.html loads " <> script) (("src=\"./" <> T.pack script <> "\"") `T.isInfixOf` html)
+      check f (script <> " exists") (script `elem` tsRoot)
+      node <- findExecutable "node"
+      case node of
+        Nothing -> putStrLn "  skip running main.js (no node on PATH)"
+        Just n -> do
+          out <- try (readProcess n [dist </> "ts-main" </> "main.js"] "") :: IO (Either SomeException String)
+          check f ("main.js runs: " <> show out) (out `seq` either (const False) (== "hi Ada\n") out)
       Right _ <- hostCall env "delete_root" ["name" .= ("ts-main" :: Text)]
-      mapM_ (\u -> hostCall env "delete_cell" ["uuid" .= u]) [tb, tg, tp]
+      mapM_ (\u -> hostCall env "delete_cell" ["uuid" .= u]) [tb, tm, tg, tp]
 
   -- Re-realizing is a no-op.
   Right rs2 <- realize env False greet
@@ -299,7 +325,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
 
   -- Hermetic scope: greet's session can see Person but not 'other'.
   tok <- createSession conn "test" greet
-  let tools = hermeticTools conn (dir </> "dist") tok
+  let tools = hermeticTools conn build tok
       hcall name args = toolRun (head [t | t <- tools, toolName t == name]) (KM.fromList args)
   seeP <- hcall "get_cell" [("id", String ("M_" <> unHash ph <> ".T"))]
   check f "hermetic get_cell by M_<hash>.T" (not (isLeft' seeP))

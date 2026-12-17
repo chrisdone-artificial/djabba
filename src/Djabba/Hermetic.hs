@@ -116,8 +116,8 @@ briefCell c =
     , "reference_as" .= referenceAs c
     ]
 
-taskView :: Conn -> Scope -> IO (Either Text Value)
-taskView conn Scope {..} = do
+taskView :: Conn -> Build -> Scope -> IO (Either Text Value)
+taskView conn build Scope {..} = do
   direct <- cellDirectRefs conn (cellUuid scTask)
   assets <- cellAssets conn (cellUuid scTask)
   assetInfo <- forM assets $ \h -> do
@@ -126,13 +126,16 @@ taskView conn Scope {..} = do
   pure $ do
     task <- translatedCell scResolver scTask
     pure $
-      object
+      object $
         [ "task" .= task
         , "direct_dependencies" .= [briefCell c | c <- scDeps, cellUuid c `elem` direct]
         , "transitive_dependencies" .= [briefCell c | c <- scDeps, cellUuid c `notElem` direct]
         , "assets" .= assetInfo
         , "how_to_write_it" .= languageGuide (cellContentType scTask)
         ]
+          ++ [ "haskell_packages" .= buildGhcPackages build
+             | contentTypeLang (cellContentType scTask) == Haskell
+             ]
 
 -- | Parse an id given by the agent: a UUID, a hash, or a reference such as
 -- @M_<hash>.x@, @M_<uuid_underscored>@, @C_<hash>@.
@@ -176,8 +179,8 @@ blobView withContent b =
 hermeticToolNames :: [Text]
 hermeticToolNames = ["get_task", "lookup_cell", "get_cell", "submit"]
 
-hermeticTools :: Conn -> FilePath -> Text -> [Tool]
-hermeticTools conn dist token =
+hermeticTools :: Conn -> Build -> Text -> [Tool]
+hermeticTools conn build token =
   [ Tool
       { toolName = "get_task"
       , toolDescription =
@@ -185,7 +188,7 @@ hermeticTools conn dist token =
           \attributes (with references to other cells shown as blob hashes), its dependencies, and \
           \instructions for how to write the declaration."
       , toolSchema = schemaObject [] []
-      , toolRun = \_ -> withScope $ \sc -> taskView conn sc
+      , toolRun = \_ -> withScope $ \sc -> taskView conn build sc
       }
   , Tool
       { toolName = "lookup_cell"
@@ -216,7 +219,7 @@ hermeticTools conn dist token =
           Right src -> case assemble (cellContentType (scTask sc)) (scResolver sc) src of
             Left e -> pure (Left ("rejected: " <> e))
             Right asm ->
-              checkCandidate logger conn dist (asmMediaType asm) (TE.encodeUtf8 (asmContent asm)) (asmChildren asm) >>= \case
+              checkCandidate logger conn build (asmMediaType asm) (TE.encodeUtf8 (asmContent asm)) (asmChildren asm) >>= \case
                 Left e -> pure (Left ("rejected: does not compile:\n" <> e))
                 Right _ -> do
                   submitToSession conn ("hermetic:" <> token) token src
@@ -280,12 +283,12 @@ inferiorSystemPrompt =
     ]
 
 -- | The prompt file given to the inferior agent.
-taskPrompt :: Conn -> Text -> IO (Either Text Text)
-taskPrompt conn token =
+taskPrompt :: Conn -> Build -> Text -> IO (Either Text Text)
+taskPrompt conn build token =
   loadScope conn token >>= \case
     Left e -> pure (Left e)
     Right sc ->
-      taskView conn sc >>= \case
+      taskView conn build sc >>= \case
         Left e -> pure (Left e)
         Right v ->
           pure . Right $
@@ -300,5 +303,5 @@ taskPrompt conn token =
               ]
 
 -- | Serve the hermetic MCP for one session on stdio.
-runHermetic :: Conn -> FilePath -> Text -> IO ()
-runHermetic conn dist token = runServer "djabba-hermetic" hermeticInstructions (hermeticTools conn dist token)
+runHermetic :: Conn -> Build -> Text -> IO ()
+runHermetic conn build token = runServer "djabba-hermetic" hermeticInstructions (hermeticTools conn build token)

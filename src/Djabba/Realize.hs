@@ -27,8 +27,8 @@ data Env = Env
   , envRunInferior :: Text -> Text -> IO InferiorResult
   -- ^ Run an inferior agent given a hermetic session token and the prompt.
   -- Normally 'Djabba.Inferior.runInferior'; tests substitute a fake.
-  , envDist :: FilePath
-  -- ^ The dist directory (@djabba-dist@), where blobs are compiled.
+  , envBuild :: Build
+  -- ^ Where and how blobs are compiled.
   , envActor :: Actor
   , envLog :: Text -> IO ()
   }
@@ -73,7 +73,7 @@ realizeOne Env {..} cell = do
   let uuid = cellUuid cell
   envLog ("realizing " <> UUID.toText uuid <> " (" <> cellName cell <> ")")
   token <- createSession envConn envActor uuid
-  taskPrompt envConn token >>= \case
+  taskPrompt envConn envBuild token >>= \case
     Left e -> do
       closeSession envConn envActor token ("failed: " <> e)
       pure (Left e)
@@ -102,7 +102,7 @@ realizeOne Env {..} cell = do
         Right (c, _, res) -> case assemble (cellContentType c) res src of
           Left e -> pure (Left e)
           Right Assembled {..} ->
-            checkCandidate envLog envConn envDist asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
+            checkCandidate envLog envConn envBuild asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
               Left e -> pure (Left ("does not compile: " <> e))
               Right checked -> store uuid src checked
 
@@ -131,6 +131,9 @@ realizeOne Env {..} cell = do
                             pure (Right h)
 
 -- | The real runner: a locked-down Claude Code process.
-claudeRunner :: InferiorConfig -> FilePath -> FilePath -> Text -> Text -> IO InferiorResult
-claudeRunner cfg dbPath dist token =
-  runInferior cfg dbPath dist token hermeticToolNames inferiorSystemPrompt
+claudeRunner :: InferiorConfig -> FilePath -> Build -> Text -> Text -> IO InferiorResult
+claudeRunner cfg dbPath build token =
+  runInferior cfg dbPath hermeticArgs token hermeticToolNames inferiorSystemPrompt
+  where
+    hermeticArgs =
+      ["--dist", buildDist build] ++ concat [["--ghc-package", T.unpack pkg] | pkg <- buildGhcPackages build]

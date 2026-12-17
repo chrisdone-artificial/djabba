@@ -170,7 +170,8 @@ languageGuide = \case
       [ "Write exactly one top-level Haskell value named `x`, with a type signature."
       , "Refer to other cells' values as `M_<hash>.x` and their types as `M_<hash>.T`;"
       , "the qualified imports for those are generated for you (do not write them)."
-      , "You may add LANGUAGE pragmas at the top and imports of packages from `base`."
+      , "You may add LANGUAGE pragmas at the top and imports from the packages listed"
+      , "in the task's `haskell_packages`; no other packages are available."
       , "Do not write a `module` header."
       ]
   HaskellType ->
@@ -178,7 +179,8 @@ languageGuide = \case
       [ "Write exactly one top-level Haskell type named `T` (data, newtype, type synonym or class)."
       , "Refer to other cells' types as `M_<hash>.T` and values as `M_<hash>.x`;"
       , "the qualified imports for those are generated for you (do not write them)."
-      , "You may add LANGUAGE pragmas at the top, imports from `base`, and deriving clauses."
+      , "You may add LANGUAGE pragmas at the top, deriving clauses, and imports from the"
+      , "packages listed in the task's `haskell_packages`; no other packages are available."
       , "Do not write a `module` header."
       ]
   TypeScriptValue ->

@@ -17,8 +17,9 @@ cabal test
 nix build           # ./result/bin/djabba (finds the pinned `claude` if none is on PATH)
 ```
 
-The dev shell provides GHC, cabal, HLS, sqlite, `tsc` and `claude` (from
-`github:sadjow/claude-code-nix`).
+The dev shell provides GHC, cabal, HLS, sqlite, `tsc`, `esbuild`, Node and
+`claude` (from `github:sadjow/claude-code-nix`). Its GHC also has `warp`,
+`wai` and `http-types`, for Haskell cells to import.
 
 To use the host MCP from your own Claude Code session:
 
@@ -37,7 +38,8 @@ djabba compile hs-main                         # build a root into djabba-dist/h
 ```
 
 Global options: `--db PATH` (default `$DJABBA_DB` or `./djabba.db`),
-`--dist DIR` (default `$DJABBA_DIST` or `djabba-dist` next to the database), and for
+`--dist DIR` (default `$DJABBA_DIST` or `djabba-dist` next to the database),
+`--ghc-package PKG` (repeatable; also `$DJABBA_GHC_PACKAGES`), and for
 inferior agents `--claude EXE`, `--model`, `--bare`/`--no-bare`,
 `--max-budget-usd`, `--timeout SECS`, `--pass-env VAR`, `--log-dir DIR`.
 
@@ -127,12 +129,16 @@ djabba-dist/2b66/2b66c805…/M_2b66c805….o
 ```
 
 * Haskell is compiled with `ghc -c`. It finds the dependencies' `.hi` files
-  through one `-i` flag per blob it depends on. Only the `base` package is
-  visible. `ghc` must be on `PATH`.
+  through one `-i` flag per blob it depends on. `ghc` must be on `PATH`.
+  Only `base` is visible, plus the packages named with `--ghc-package` or
+  `$DJABBA_GHC_PACKAGES` (space-separated), which that `ghc` must have.
+  The inferior agent is told which packages it may import from. Give the
+  same packages on every run, `compile` included.
 * TypeScript is type-checked with `tsc`, which leaves a `M_<hash>.d.ts`
   (and a `tsconfig.json` whose `rootDirs` lets `./M_<hash>` imports resolve
   across the blobs' directories). If `tsc` is not on `PATH`, TypeScript is
-  stored unchecked.
+  stored unchecked. Cells may import npm packages: `tsc` finds them in a
+  `node_modules` directory next to the dist directory, or above it.
 * CSS and opaque blobs are not checked.
 
 The check runs twice: when the inferior agent calls `submit`, so that it
@@ -154,7 +160,18 @@ what is new.
   blob and sets `main = M_<hash>.x`. `ghc --make -j` then builds the
   executable `djabba-dist/ROOT/ROOT`. The root must hold exactly one Haskell
   blob, and its `x` must be an `IO` action.
-* TypeScript: `tsc` leaves `.js` and `.d.ts` files.
+* TypeScript: a `main.ts` is generated that imports the module of the
+  root's blob and calls `M_<hash>.x()`, and `tsc` compiles everything to
+  `.js`. The root must hold exactly one TypeScript blob, and its `x` must
+  be a function of no arguments. If `esbuild` is on `PATH`, it bundles
+  `main.js`, the modules and the npm packages they import into
+  `bundle.js`. An `index.html` is written that loads `bundle.js` as a
+  module script, or `main.js` when there is no bundle (then the page only
+  works if no cell imports an npm package). Serve the directory over HTTP:
+  browsers do not load module scripts from `file://`.
+
+A root may hold one Haskell blob and one TypeScript blob, giving a server
+and the page it serves in one directory: see `examples/graph`.
 
 A root named like a hash prefix (four hex characters) cannot be compiled,
 since its directory would clash.

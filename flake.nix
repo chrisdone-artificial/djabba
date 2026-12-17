@@ -25,7 +25,7 @@
           paths = [ djabba-unwrapped ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
-            wrapProgram $out/bin/djabba --suffix PATH : ${pkgs.lib.makeBinPath [ claude hpkgs.ghc pkgs.typescript ]}
+            wrapProgram $out/bin/djabba --suffix PATH : ${pkgs.lib.makeBinPath [ claude hpkgs.ghc pkgs.typescript pkgs.esbuild ]}
           '';
         };
       in {
@@ -38,12 +38,17 @@
         devShells.default = hpkgs.shellFor {
           packages = _: [ (hpkgs.callCabal2nix "djabba" (pkgs.lib.cleanSource ./.) { }) ];
           withHoogle = false;
+          # Packages for Haskell cells to import (see --ghc-package), beyond
+          # what djabba itself depends on. examples/graph uses these.
+          extraDependencies = p: { libraryHaskellDepends = [ p.warp p.wai p.http-types ]; };
           nativeBuildInputs = [
             pkgs.cabal-install
             hpkgs.haskell-language-server
             hpkgs.ormolu
             pkgs.sqlite
             pkgs.typescript
+            pkgs.esbuild
+            pkgs.nodejs
             claude
           ];
         };
