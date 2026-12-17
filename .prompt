@@ -95,3 +95,5 @@ enable GHC parallelism via -j. similar story for TypeScript where viable
 the `compile_root` command will create, for Haskell, a `Main.hs` file
 which imports the root hash from the right module, and sets main =
 M_foo.x, and builds a binary called the name of the root.
+
+ for TypeScript, it will create a main entry point for an SPA app  as a .js file and an index.html file that simply loads up the script
