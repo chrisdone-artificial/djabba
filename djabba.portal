@@ -1,0 +1,44 @@
+portal_MjU4MmZjNGNjMjdkMDU1M
+# (0) cd examples/graph && ./dj realize-root graph
+# Started: 2026-12-17 17:00:58, exited: 2026-12-17 17:01:36 => 38.035 s
+#         ],
+#         "name": "graph",
+#         "updated_at": "2026-12-17T17:01:36.111149146Z"
+#     }
+# }
+# djabba: realizing 78b6586f-ae15-4361-ac3a-f45457c9b4da (app)
+# djabba: realized 78b6586f-ae15-4361-ac3a-f45457c9b4da (app) -> edf9b3746e43595
+# djabba: realizing 70edbb78-da66-4be4-8a81-cea8dca62a69 (main)
+# djabba: realized 70edbb78-da66-4be4-8a81-cea8dca62a69 (main) -> b7d5f19bb01ad5
+# djabba: root graph -> b7d5f19bb01ad542610ec08a4f2c95cbb36c078233f52e0324c61abe
+
+portal_NzFlNGMxZjhiN2E0ZTNiY
+# (0) cd examples/graph && ./dj call compile_root '{"name":"graph"}'
+# Started: 2026-12-17 17:01:38, exited: 2026-12-17 17:01:39 => 763.000 ms
+#     ],
+#     "haskell_modules": 9,
+#     "index_html": "/home/chris/Work/chrisdone-artificial/djabba/examples/graph
+#     "typescript_modules": 9
+# }
+
+portal_OWNiY2VjNTA2ODM3YWM4Z
+# (0) cd examples/graph && ./dj import
+# Started: 2026-12-17 16:51:56, exited: 2026-12-17 16:51:56 => 109.000 ms
+#     "unchanged": 17,
+#     "updated": [
+#         "f1e3daac-bb75-4c44-94bb-f7d04e1a2fef"
+#     ]
+# }
+
+portal_Mjc3MDQ1MDAyZTI1ODcyY
+# (0) cd examples/graph && ./dj lock
+# Started: 2026-12-17 17:00:33, exited: 2026-12-17 17:00:33 => 61.000 ms
+# {
+#     "cells": 15,
+#     "path": "/home/chris/Work/chrisdone-artificial/djabba/examples/graph/djabb
+# }
+
+portal_MDg3NTg3ZWMwNGMxOWYzO
+# (◒) cd examples/graph/ && djabba-dist/graph/graph djabba.db djabba-dist/graph/ 8088 localhost
+# Started: 2026-12-17 16:53:49
+# http://localhost:8088/
