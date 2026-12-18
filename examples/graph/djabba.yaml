@@ -1,3 +1,7 @@
+roots:
+  graph:
+  - 70edbb78-da66-4be4-8a81-cea8dca62a69
+  - a200707f-dd23-4c06-a8f1-20b7a28ef22b
 17893e4d-4091-4c35-9caf-b0e5fc4d02d5:
   name: RefContext
   content_type: typescript-value
@@ -14,7 +18,8 @@
   name: shorten
   content_type: typescript-value
   description: Shorten text to at most `length` characters, ending it with an ellipsis
-    character when something was cut off.
+    character when something was cut off. Whitespace just before the ellipsis is trimmed,
+    so the result never reads "foo …".
   attributes:
     type-signature: '(text: string, length: number) => string'
 4be3da78-ebd1-4c8c-9a12-e4a42760fc0e:
@@ -227,6 +232,28 @@
   attributes:
     type-signature: '(props: { node: M_74241649_7db2_4511_bad1_feb602a6e2bb.T; onViewSource:
       (hash: string) => void }) => React.ReactElement'
+99913d4d-8c5e-466e-b150-d712e1137f4b:
+  name: editCell
+  content_type: haskell-value
+  description: 'Change a cell of the djabba database at the given path, by running
+    the djabba program. The arguments are the database''s path, the cell''s UUID and
+    the request body, a JSON object which may have the string fields "name", "description"
+    and "type_signature". Return Left with a one-line message if the body is not such
+    an object or has none of the three. First, with sqlite-simple, remember what every
+    cell''s output is now, because the change will unlink some of them: CREATE TABLE
+    IF NOT EXISTS graph_stale(cell_uuid TEXT NOT NULL, blob_hash TEXT NOT NULL, PRIMARY
+    KEY (cell_uuid, blob_hash)), then INSERT OR IGNORE INTO graph_stale SELECT cell_uuid,
+    blob_hash FROM cell_blobs WHERE role = ''output''. Close that connection before
+    going on. Then run the executable named by the environment variable DJABBA, or
+    "djabba" if it is unset, with the arguments --db PATH call update_cell JSON (System.Process.readProcessWithExitCode,
+    empty stdin), where JSON is an object with "uuid", and "name" and "description"
+    if given, and "set_attributes": {"type-signature": ...} if type_signature was
+    given. If it exits with success return Right (); otherwise return Left with what
+    it wrote to stderr, or to stdout if that is empty, with surrounding whitespace
+    removed. If the program cannot be started, return Left with the exception shown.'
+  attributes:
+    type-signature: FilePath -> Data.Text.Text -> Data.ByteString.Lazy.ByteString
+      -> IO (Either Data.Text.Text ())
 a200707f-dd23-4c06-a8f1-20b7a28ef22b:
   name: mainTs
   content_type: typescript-value
@@ -236,6 +263,16 @@ a200707f-dd23-4c06-a8f1-20b7a28ef22b:
     JSX; import React with `import * as React from "react";`).'
   attributes:
     type-signature: () => void
+a4df647d-95a9-40b8-b8d4-6b58c227b12c:
+  name: saveCell
+  content_type: typescript-value
+  description: 'Change a cell on the server: POST the change as JSON (Content-Type
+    application/json) to the relative URL "api/cell/" + uuid. Resolve when the response
+    is ok; otherwise reject with an Error whose message is the response''s text, or
+    the HTTP status if the text is empty.'
+  attributes:
+    type-signature: '(uuid: string, change: { name?: string; description?: string;
+      type_signature?: string }) => Promise<void>'
 becc1c3e-4501-4362-b8c7-4fa4c01b668e:
   name: parseArgs
   content_type: haskell-value
@@ -284,3 +321,24 @@ f1e3daac-bb75-4c44-94bb-f7d04e1a2fef:
     for the text ones) and anything else gets text/plain.'
   attributes:
     type-signature: FilePath -> Data.ByteString.ByteString
+f49d3159-8794-4b49-9d44-993b033bb29d:
+  name: EditableText
+  content_type: typescript-value
+  description: 'A React function component: a piece of text that turns into a text
+    box when clicked. Until clicked it is a span showing props.children, with cursor
+    "text" and the title tooltip "Click to edit" unless props.title is given. Clicking
+    it replaces it with a text box holding props.value, focused, 100% wide with box-sizing
+    border-box, inheriting its font: an <input> if props.multiline is false, else
+    a <textarea> of 5 rows that cannot be resized. Enter in the input, Ctrl+Enter
+    or Cmd+Enter in the textarea, and the text box losing focus all save; Escape cancels
+    and shows the span again. Saving a value equal to props.value just cancels. Otherwise
+    it awaits props.onSave(value) with the text box disabled; when that resolves it
+    shows the span again, and when it rejects it stays a text box, enabled, with the
+    error''s message in small red text under it. Never save twice at once. Stop the
+    text box''s keydown, mousedown and click events from propagating. Style with inline
+    style objects only (there is no stylesheet). This is a .ts file, not .tsx: do
+    not write JSX, call React.createElement. Import React with `import * as React
+    from "react";`.'
+  attributes:
+    type-signature: '(props: { value: string; multiline: boolean; title?: string;
+      onSave: (value: string) => Promise<void>; children?: React.ReactNode }) => React.ReactElement'
