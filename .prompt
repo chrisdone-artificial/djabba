@@ -151,3 +151,7 @@ and let's add a command "realize-root" for cli (and realize_root for
 mcp) that realises all nodes up to a root one by one, and on success
 repoints the root's cell/blobs appropriately. in the cli mode, prints
 the realising output progress
+
+long-running commands (realize_cell, realize_root, compile_root)
+report progress as they go in the mcp, with an "N of M realised" kind
+of progress report using MCP's progressToken support.
