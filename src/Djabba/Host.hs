@@ -333,13 +333,14 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
       { toolName = "export"
       , toolDescription =
           "Write every cell to a YAML file: a map from cell UUID to its name, content_type, \
-          \description and attributes. Generated code and output hashes are not included."
+          \description and attributes, plus `roots`, a map from each root's name to the UUIDs of \
+          \the cells it records. Generated code and hashes are not included."
       , toolSchema = schemaObject [("path", pString "The file to write (default: djabba.yaml next to the database)")] []
       , toolRun = \a -> either (pure . Left) id $ do
           path <- maybe yaml T.unpack <$> optArg "path" a
           pure $ do
-            n <- exportCells conn actor path
-            pure (Right (object ["path" .= path, "cells" .= n]))
+            (n, r) <- exportCells conn actor path
+            pure (Right (object ["path" .= path, "cells" .= n, "roots" .= r]))
       }
   , Tool
       { toolName = "lock"
@@ -359,8 +360,10 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
       , toolDescription =
           "Read a YAML file written by `export` and create or update the cells in it, keeping \
           \their UUIDs, all or nothing. Cells not in the file are left alone. A cell that changes \
-          \loses its output, as do its dependents, as with update_cell (`invalidated`). The file \
-          \carries no outputs: realize cells after importing."
+          \loses its output, as do its dependents, as with update_cell (`invalidated`). Each root \
+          \in the file is made to record the cells listed for it, keeping the blobs it holds; \
+          \roots not in the file are left alone. The file carries no outputs: run realize_root \
+          \after importing, which realizes the cells and points the root at their outputs."
       , toolSchema = schemaObject [("path", pString "The file to read (default: djabba.yaml next to the database)")] []
       , toolRun = \a -> either (pure . Left) id $ do
           path <- maybe yaml T.unpack <$> optArg "path" a
@@ -373,6 +376,7 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
                     , "updated" .= importUpdated
                     , "unchanged" .= length importUnchanged
                     , "invalidated" .= importInvalidated
+                    , "roots" .= importRoots
                     ]
               )
               <$> importCellsFile conn actor path

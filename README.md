@@ -213,9 +213,13 @@ hash-prefix directories next to it.
 `djabba export [FILE]` (the `export` tool) writes every cell to a YAML
 file, by default `djabba.yaml` next to the database. The file can be kept
 in git, where the database cannot. It is a map from cell UUID to the cell's
-metadata, without the generated code or its hash:
+metadata, without the generated code or its hash. Beside the cells, `roots`
+maps each root's name to the UUIDs of the cells it records:
 
 ```yaml
+roots:
+  hs-main:
+  - d83f855a-c0d2-4443-ac65-f9d1ecaab431
 d83f855a-c0d2-4443-ac65-f9d1ecaab431:
   name: fib
   content_type: haskell-value
@@ -227,9 +231,12 @@ d83f855a-c0d2-4443-ac65-f9d1ecaab431:
 `djabba import [FILE]` (the `import` tool) creates or updates the cells in
 such a file, keeping their UUIDs, all or nothing. Cells that are not in the
 file are left alone, and a cell that changes loses its output, as with
-`update_cell`, as do the cells that depend on it (`invalidated`). The file
-carries no outputs, so after importing into an empty database every cell
-needs realizing.
+`update_cell`, as do the cells that depend on it (`invalidated`). Each root
+in the file is made to record the cells listed for it, and keeps the blobs
+it holds (a new root holds none); roots that are not in the file are left
+alone. The file carries no outputs, so after importing into an empty
+database every cell needs realizing and every root is out of date:
+`djabba realize-root ROOT` does both.
 
 Every `realize` rewrites `djabba.lock.yaml`, beside `djabba.yaml`: a map
 from the UUID of each realized cell to the hash of its output blob, with

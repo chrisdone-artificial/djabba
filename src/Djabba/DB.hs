@@ -48,9 +48,9 @@ module Djabba.DB
   ) where
 
 import Control.Exception (onException, throwIO)
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -58,7 +58,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -323,14 +323,21 @@ data ImportReport = ImportReport
   , importUnchanged :: [UUID]
   , importInvalidated :: [UUID]
   -- ^ Cells that lost their output: the updated ones and their dependents.
+  , importRoots :: [Text]
+  -- ^ Roots that were created or given different cells.
   }
 
 -- | Create or update cells by UUID, all in one transaction. Cells that are
 -- not listed are left alone. The cells may refer to each other in any
 -- order. An updated cell loses its output, as do its dependents, like
 -- 'updateCell'. Outputs are never set here: realize the cells.
-importCells :: Conn -> Actor -> [(UUID, CellInput)] -> IO (Either Text ImportReport)
-importCells conn actor items = withTxE conn . runExceptT $ do
+--
+-- The listed roots are made to record exactly the given cells. A root's
+-- blobs are not touched (a new root holds none), so a root whose cells
+-- changed, or are unrealized, is out of date until it is realized.
+-- Roots that are not listed are left alone.
+importCells :: Conn -> Actor -> [(UUID, CellInput)] -> [(Text, [UUID])] -> IO (Either Text ImportReport)
+importCells conn actor items roots = withTxE conn . runExceptT $ do
   now <- lift getCurrentTime
   olds <- lift (forM items (\(u, _) -> getCell conn u))
   let classed = zip items olds
@@ -365,12 +372,32 @@ importCells conn actor items = withTxE conn . runExceptT $ do
         <> T.unlines (map ("  " <>) (T.lines (describeInput ci)))
         <> refSummary deps assets
   invalidated <- lift (concat <$> forM updated (\(u, _, _) -> invalidateCell conn actor u))
+  rootsSet <- fmap catMaybes . forM roots $ \(name, cells0) -> do
+    let cells = Map.keys (Map.fromList [(c, ()) | c <- cells0])
+    when (T.null (T.strip name)) (throwE "root name must not be empty")
+    forM_ cells $ \u ->
+      lift (getCell conn u) >>= \case
+        Nothing -> throwE ("root " <> name <> ": no such cell: " <> u2t u)
+        Just _ -> pure ()
+    old <- lift (getRoot conn name)
+    if fmap rootCells old == Just cells
+      then pure Nothing
+      else lift $ do
+        when (isNothing old) $
+          execute conn "INSERT INTO roots (name, updated_at) VALUES (?, ?)" (name, now)
+        execute conn "UPDATE roots SET updated_at = ? WHERE name = ?" (now, name)
+        execute conn "DELETE FROM root_cells WHERE root_name = ?" (Only name)
+        forM_ cells $ \u ->
+          execute conn "INSERT INTO root_cells (root_name, cell_uuid) VALUES (?, ?)" (name, u2t u)
+        audit conn actor ("set cells of root " <> name <> "\n  cells: " <> T.intercalate ", " (map u2t cells))
+        pure (Just name)
   pure
     ImportReport
       { importCreated = map fst created
       , importUpdated = [u | (u, _, _) <- updated]
       , importUnchanged = unchanged
       , importInvalidated = nub invalidated
+      , importRoots = rootsSet
       }
   where
     toInput c = CellInput (cellName c) (cellDescription c) (cellContentType c) (cellAttributes c)
