@@ -25,10 +25,10 @@ Run everything from the repository's dev shell (`nix develop`).
 ```sh
 cd examples/graph
 npm install                 # react, react flow, dagre: for tsc and esbuild
-./define.py                 # define the cells (needs an empty database)
-./dj call realize_cell '{"uuid":"<main>"}'      # UUIDs are in cells.json
-./dj call realize_cell '{"uuid":"<mainTs>"}'
-./dj call set_root '{"name":"graph","cells":["<main>","<mainTs>"]}'
+./dj import                 # define the cells from djabba.yaml
+./dj call realize_cell '{"uuid":"70edbb78-da66-4be4-8a81-cea8dca62a69"}'   # main
+./dj call realize_cell '{"uuid":"a200707f-dd23-4c06-a8f1-20b7a28ef22b"}'   # mainTs
+./dj call set_root '{"name":"graph","cells":["70edbb78-da66-4be4-8a81-cea8dca62a69","a200707f-dd23-4c06-a8f1-20b7a28ef22b"]}'
 ./dj compile graph          # djabba-dist/graph/{graph,index.html,bundle.js,bundle.css}
 ```
 
@@ -42,5 +42,8 @@ Then serve any djabba database, this one included:
 ./djabba-dist/graph/graph djabba.db djabba-dist/graph 8091
 ```
 
-`define.py` holds the cells' descriptions. The database itself is not in
-git, and realizing it again gives different code each time.
+`djabba.yaml` holds the cells: their UUIDs, names, descriptions and
+attributes. The database itself is not in git, and realizing it again gives
+different code each time. After changing cells in the database, `./dj export`
+rewrites `djabba.yaml` and `./dj lock` rewrites `djabba.lock.yaml`; after
+that, `./dj realize-root graph` brings the root up to date.
