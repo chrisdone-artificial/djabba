@@ -220,6 +220,27 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
           pure $ fmap (\rs -> object ["realized" .= rs]) <$> realize env force u
       }
   , Tool
+      { toolName = "adopt_cell"
+      , toolDescription =
+          "Give a cell its output from source you already have, instead of having an agent write it \
+          \(e.g. when porting existing code). Write the source as an agent would: one declaration \
+          \named x or T (CSS: classes prefixed C_SELF), no module header, no imports of other cells. \
+          \Refer to other cells as M_<uuid_underscored>.x/.T or C_<uuid_underscored>; they must be \
+          \dependencies of the cell (named in its description or attributes) and already have \
+          \outputs. The source must compile. Replacing a different output unlinks the outputs of \
+          \the cell's dependents (`invalidated`). The lock file is rewritten."
+      , toolSchema =
+          schemaObject
+            [ ("uuid", pString "Cell UUID")
+            , ("source", pString "The declaration's source")
+            ]
+            ["uuid", "source"]
+      , toolRun = \a -> either (pure . Left) id $ do
+          u <- uuidArg "uuid" a
+          src <- reqArg "source" a
+          pure $ fmap (\(h, lost) -> object ["uuid" .= u, "hash" .= h, "invalidated" .= lost]) <$> adopt env u src
+      }
+  , Tool
       { toolName = "put_blob"
       , toolDescription =
           "Store an opaque blob (e.g. a PNG). Give `text` or `base64`. Children (Merkle edges) must \

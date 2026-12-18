@@ -29,6 +29,7 @@ data Global = Global
   { gDb :: Maybe FilePath
   , gDist :: Maybe FilePath
   , gGhcPackages :: [Text]
+  , gGhcPackageEnv :: Maybe FilePath
   , gInferior :: InferiorConfig
   }
 
@@ -53,7 +54,8 @@ main = do
   dbPath <- maybe (maybe "djabba.db" id <$> lookupEnv "DJABBA_DB") pure (gDb g)
   dist <- makeAbsolute =<< maybe (maybe (takeDirectory dbPath </> "djabba-dist") id <$> lookupEnv "DJABBA_DIST") pure (gDist g)
   envPkgs <- maybe [] (T.words . T.pack) <$> lookupEnv "DJABBA_GHC_PACKAGES"
-  let build = Build dist (nub ("base" : envPkgs ++ gGhcPackages g))
+  pkgEnv <- traverse makeAbsolute =<< maybe (lookupEnv "DJABBA_GHC_PACKAGE_ENV") (pure . Just) (gGhcPackageEnv g)
+  let build = Build dist (nub ("base" : envPkgs ++ gGhcPackages g)) pkgEnv
   bracket (openDB dbPath) closeDB $ \conn -> do
     let env =
           Env
@@ -104,6 +106,7 @@ globalP =
     <$> optional (strOption (long "db" <> metavar "PATH" <> help "SQLite database (default $DJABBA_DB or ./djabba.db)"))
     <*> optional (strOption (long "dist" <> metavar "DIR" <> help "Where code is compiled (default $DJABBA_DIST or djabba-dist next to the database)"))
     <*> many (strOption (long "ghc-package" <> metavar "PKG" <> help "A package Haskell cells may import from, besides base (repeatable; also $DJABBA_GHC_PACKAGES, space-separated). GHC must have it."))
+    <*> optional (strOption (long "ghc-package-env" <> metavar "FILE" <> help "A GHC package environment file, e.g. the .ghc.environment.* that `cabal build --write-ghc-environment-files=always` writes for a project (also $DJABBA_GHC_PACKAGE_ENV). Haskell cells are compiled against its package databases and may import from its packages."))
     <*> inferiorP
 
 inferiorP :: Parser InferiorConfig

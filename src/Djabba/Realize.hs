@@ -4,6 +4,7 @@ module Djabba.Realize
   , Realized (..)
   , realize
   , realizeRoot
+  , adopt
   , claudeRunner
   ) where
 
@@ -139,7 +140,7 @@ realizeRoot env@Env {..} name =
 
 -- | Spawn one inferior agent for one cell whose dependencies are realized.
 realizeOne :: Env -> Cell -> IO (Either Text Hash)
-realizeOne Env {..} cell = do
+realizeOne env@Env {..} cell = do
   let uuid = cellUuid cell
   envLog ("realizing " <> UUID.toText uuid <> " (" <> cellName cell <> ")")
   token <- createSession envConn envActor uuid
@@ -160,26 +161,48 @@ realizeOne Env {..} cell = do
               <> T.takeEnd 2000 (irStdout res)
               <> "\nstderr: "
               <> T.takeEnd 2000 (irStderr res)
-        (_, Just src) -> commit uuid src
-      closeSession envConn envActor token (either ("failed: " <>) (("realized " <>) . unHash) result)
-      pure result
-  where
-    -- Compile the would-be blob (a no-op if the hermetic MCP's `submit`
-    -- already did), then record it.
-    commit uuid src =
-      buildResolver envConn uuid >>= \case
-        Left e -> pure (Left e)
-        Right (c, _, res) -> case assemble (cellContentType c) res src of
-          Left e -> pure (Left e)
-          Right Assembled {..} ->
-            checkCandidate envLog envConn envBuild asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
-              Left e -> pure (Left ("does not compile: " <> e))
-              Right checked -> store uuid src checked
+        (_, Just src) -> commitSource env cell src
+      closeSession envConn envActor token (either ("failed: " <>) (("realized " <>) . unHash . fst) result)
+      pure (fst <$> result)
 
+-- | Give a cell its output from source written elsewhere, with no
+-- inferior agent: for code that already exists. The source is treated as
+-- an agent's submission is (see 'assemble'), and must compile. If the cell
+-- had another output, its dependents lose theirs. Returns the blob's hash
+-- and the cells that lost their output. The lock file is rewritten.
+adopt :: Env -> UUID -> Text -> IO (Either Text (Hash, [UUID]))
+adopt env@Env {..} uuid src =
+  getCell envConn uuid >>= \case
+    Nothing -> pure (Left ("no such cell: " <> UUID.toText uuid))
+    Just cell -> do
+      r <- commitSource env cell src `finally` void (writeLock envConn (lockPath envYaml))
+      case r of
+        Left _ -> pure ()
+        Right (h, _) -> envLog ("adopted " <> UUID.toText uuid <> " (" <> cellName cell <> ") -> " <> unHash h)
+      pure r
+
+-- | Turn a declaration's source into the cell's output blob: assemble it,
+-- compile the would-be blob (a no-op if the hermetic MCP's @submit@
+-- already did), then record it. The cell is as it was read before the
+-- source was written; if it has changed since, the source is discarded.
+-- Also returns the dependents that lost their output, which they do when
+-- the cell had a different one.
+commitSource :: Env -> Cell -> Text -> IO (Either Text (Hash, [UUID]))
+commitSource Env {..} cell src =
+  buildResolver envConn uuid >>= \case
+    Left e -> pure (Left e)
+    Right (c, _, res) -> case assemble (cellContentType c) res src of
+      Left e -> pure (Left e)
+      Right Assembled {..} ->
+        checkCandidate envLog envConn envBuild asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
+          Left e -> pure (Left ("does not compile: " <> e))
+          Right checked -> store checked
+  where
+    uuid = cellUuid cell
     -- Re-validate against the current state and record the blob, in one
-    -- transaction. If anything changed while the agent ran or the code was
+    -- transaction. If anything changed while the code was written or
     -- compiled, discard.
-    store uuid src checked = withTxE envConn $ do
+    store checked = withTxE envConn $ do
       now <- getCell envConn uuid
       case now of
         Nothing -> pure (Left "cell was deleted during realization")
@@ -197,8 +220,12 @@ realizeOne Env {..} cell = do
                         putBlob envConn envActor asmMediaType (TE.encodeUtf8 asmContent) asmChildren >>= \case
                           Left e -> pure (Left e)
                           Right h -> do
+                            lost <-
+                              if maybe False (/= h) (cellBlob c)
+                                then filter (/= uuid) <$> invalidateCell envConn envActor uuid
+                                else pure []
                             setCellOutput envConn envActor uuid h
-                            pure (Right h)
+                            pure (Right (h, lost))
 
 -- | The real runner: a locked-down Claude Code process.
 claudeRunner :: InferiorConfig -> FilePath -> Build -> Text -> Text -> IO InferiorResult
@@ -206,4 +233,6 @@ claudeRunner cfg dbPath build token =
   runInferior cfg dbPath hermeticArgs token hermeticToolNames inferiorSystemPrompt
   where
     hermeticArgs =
-      ["--dist", buildDist build] ++ concat [["--ghc-package", T.unpack pkg] | pkg <- buildGhcPackages build]
+      ["--dist", buildDist build]
+        ++ concat [["--ghc-package", T.unpack pkg] | pkg <- buildGhcPackages build]
+        ++ concat [["--ghc-package-env", file] | Just file <- [buildGhcPackageEnv build]]

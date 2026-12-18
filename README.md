@@ -45,7 +45,8 @@ djabba compile hs-main                         # build a root into djabba-dist/h
 
 Global options: `--db PATH` (default `$DJABBA_DB` or `./djabba.db`),
 `--dist DIR` (default `$DJABBA_DIST` or `djabba-dist` next to the database),
-`--ghc-package PKG` (repeatable; also `$DJABBA_GHC_PACKAGES`), and for
+`--ghc-package PKG` (repeatable; also `$DJABBA_GHC_PACKAGES`),
+`--ghc-package-env FILE` (also `$DJABBA_GHC_PACKAGE_ENV`), and for
 inferior agents `--claude EXE`, `--model`, `--bare`/`--no-bare`,
 `--max-budget-usd`, `--timeout SECS`, `--pass-env VAR`, `--log-dir DIR`.
 
@@ -140,6 +141,14 @@ djabba-dist/_2b66/2b66c805…/M_2b66c805….o
   `$DJABBA_GHC_PACKAGES` (space-separated), which that `ghc` must have.
   The inferior agent is told which packages it may import from. Give the
   same packages on every run, `compile` included.
+* To compile against an existing project's dependencies, give its GHC
+  package environment file with `--ghc-package-env FILE` or
+  `$DJABBA_GHC_PACKAGE_ENV`: the file's package databases are used and the
+  packages it lists are visible as well, at exactly the versions it names.
+  `cabal build --write-ghc-environment-files=always` writes one in the
+  project directory (`.ghc.environment.<arch>-<os>-<ghc version>`). The
+  `ghc` on `PATH` must be the version the project is built with. The
+  inferior agent is told only of the packages named with `--ghc-package`.
 * TypeScript is type-checked with `tsc`, which leaves a `M_<hash>.d.ts`
   (and a `tsconfig.json` whose `rootDirs` lets `./M_<hash>` imports resolve
   across the blobs' directories). If `tsc` is not on `PATH`, TypeScript is
@@ -265,9 +274,13 @@ and their assets.
 ### Host MCP tools
 
 `define_cell`, `update_cell`, `get_cell`, `list_cells`, `delete_cell`,
-`cell_graph`, `realize_cell`, `realize_root`, `put_blob`, `get_blob`, `set_root`,
+`cell_graph`, `realize_cell`, `realize_root`, `adopt_cell`, `put_blob`, `get_blob`, `set_root`,
 `delete_root`, `list_roots`, `export_root`, `compile_root`, `export`, `import`,
 `lock`, `gc`, `audit_log`.
+
+`adopt_cell` gives a cell code you already have, compiled like any other but
+with no agent. [`port/`](port/README.md) uses it to turn the modules of an
+existing Haskell project into cells.
 
 ### Progress
 

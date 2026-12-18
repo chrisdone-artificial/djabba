@@ -4,7 +4,7 @@ module Main (main) where
 
 import Control.Exception (SomeException, try)
 import Control.Monad (unless, void)
-import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Types (Pair)
 import Data.Aeson.Key qualified as K
 import Data.Aeson.KeyMap qualified as KM
@@ -181,7 +181,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           , ("tsMain", "export const x = (): void => { console.log({dep}({ name: \"Ada\" })); };")
           , ("tsBroken", "export const x: number = \"not a number\";")
           ]
-  let build = Build (dir </> "dist") ["base"]
+  let build = Build (dir </> "dist") ["base"] Nothing
       env =
         Env
           { envConn = conn
@@ -275,6 +275,80 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   check f "hermetic submit accepts code that compiles" (not (isLeft' sg))
   closeSession conn "test" tokB "test"
   Right _ <- hostCall env "delete_cell" ["uuid" .= broken]
+
+  -- adopt_cell: existing source becomes a cell's output, with no agent.
+  Right atV <-
+    hostCall env "define_cell" ["name" .= ("Count" :: Text), "description" .= ("A count." :: Text), "content_type" .= ("haskell-type" :: Text)]
+  let at = asUuid (getField "uuid" atV)
+      atMod = "M_" <> T.replace "-" "_" (UUID.toText at)
+  Right avV <-
+    hostCall
+      env
+      "define_cell"
+      [ "name" .= ("zero" :: Text)
+      , "description" .= ("The zero count." :: Text)
+      , "content_type" .= ("haskell-value" :: Text)
+      , "attributes" .= object ["type-signature" .= (atMod <> ".T")]
+      ]
+  let av = asUuid (getField "uuid" avV)
+      adoptCall u src = hostCall env "adopt_cell" ["uuid" .= u, "source" .= (src :: Text)]
+      zeroSrc = "x :: " <> atMod <> ".T\nx = " <> atMod <> ".T 0"
+  runsBefore <- readIORef counter
+  early <- adoptCall av zeroSrc
+  check f "adopt refuses unrealized dependencies" (either ("not realized" `T.isInfixOf`) (const False) early)
+  a1 <- adoptCall at "newtype T = T Int"
+  check f ("adopt a type" <> either ((": " <>) . T.unpack) (const "") a1) (not (isLeft' a1))
+  a2 <- adoptCall av zeroSrc
+  check f ("adopt a value" <> either ((": " <>) . T.unpack) (const "") a2) (not (isLeft' a2))
+  ath <- fromJust . cellBlob <$> getCellOrFail conn at
+  avh <- fromJust . cellBlob <$> getCellOrFail conn av
+  Just avb <- getBlob conn avh
+  check f "adopted blob refers to its dependency by hash" $
+    blobChildren avb == [ath] && ("import qualified M_" <> unHash ath) `T.isInfixOf` TE.decodeUtf8 (blobContent avb)
+  check f "adopt reports the hash" (either (const False) ((== toJSON avh) . getField "hash") a2)
+  aBad <- adoptCall av ("x :: " <> atMod <> ".T\nx = True")
+  avStill <- cellBlob <$> getCellOrFail conn av
+  check f "adopt refuses code that does not compile, keeping the output" (isLeft' aBad && avStill == Just avh)
+  aSame <- adoptCall at "newtype T = T Int"
+  check f "adopting the same source invalidates nothing" (either (const False) ((== toJSON ([] :: [UUID])) . getField "invalidated") aSame)
+  a3 <- adoptCall at "newtype T = T Int deriving (Eq)"
+  avAfter <- cellBlob <$> getCellOrFail conn av
+  check f "adopting other source invalidates dependents" $
+    either (const False) ((== toJSON [av]) . getField "invalidated") a3 && isNothing avAfter
+  -- A package environment file makes its packages importable.
+  containersId <- filter (/= '\n') <$> readProcess "ghc-pkg" ["field", "containers", "id", "--simple-output"] ""
+  let pkgEnvFile = dir </> "pkg.env"
+      mapSrc = "import qualified Data.Map\nx :: Data.Map.Map Int Int\nx = Data.Map.empty" :: Text
+      adoptWith e u = hostCall e "adopt_cell" ["uuid" .= u, "source" .= mapSrc]
+      adoptWith' e u src = hostCall e "adopt_cell" ["uuid" .= u, "source" .= (src :: Text)]
+  writeFile pkgEnvFile ("clear-package-db\nglobal-package-db\npackage-id " <> containersId <> "\n")
+  Right amV <-
+    hostCall env "define_cell" ["name" .= ("noCounts" :: Text), "description" .= ("An empty map." :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let am = asUuid (getField "uuid" amV)
+  hidden <- adoptWith env am
+  check f "a package outside the build is hidden" (isLeft' hidden)
+  shown <- adoptWith env {envBuild = build {buildGhcPackageEnv = Just pkgEnvFile}} am
+  check f ("a package environment file's packages are visible" <> either ((": " <>) . T.unpack) (const "") shown) (not (isLeft' shown))
+  Right _ <- hostCall env "delete_cell" ["uuid" .= am]
+  -- A splice may run code from another cell.
+  Right thDepV <-
+    hostCall env "define_cell" ["name" .= ("seven" :: Text), "description" .= ("Seven." :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let thDep = asUuid (getField "uuid" thDepV)
+      thDepMod = "M_" <> T.replace "-" "_" (UUID.toText thDep)
+  Right thV <-
+    hostCall env "define_cell" ["name" .= ("spliced" :: Text), "description" .= ("Seven, spliced: " <> UUID.toText thDep :: Text), "content_type" .= ("haskell-value" :: Text)]
+  let th = asUuid (getField "uuid" thV)
+  Right _ <- adoptCall thDep "x :: Int\nx = 7"
+  spliced <-
+    adoptWith' (env {envBuild = build {buildGhcPackages = ["base", "template-haskell"]}}) th $
+      "{-# LANGUAGE TemplateHaskell #-}\nimport Language.Haskell.TH.Syntax (lift)\nx :: Int\nx = $(lift " <> thDepMod <> ".x)"
+  check f ("a splice runs another cell's code" <> either ((": " <>) . T.unpack) (const "") spliced) (not (isLeft' spliced))
+  Right _ <- hostCall env "delete_cell" ["uuid" .= th]
+  Right _ <- hostCall env "delete_cell" ["uuid" .= thDep]
+  runsAfter <- readIORef counter
+  check f "adopt runs no inferior agent" (runsBefore == runsAfter)
+  Right _ <- hostCall env "delete_cell" ["uuid" .= av]
+  Right _ <- hostCall env "delete_cell" ["uuid" .= at]
 
   -- TypeScript is checked the same way, when tsc is installed.
   findExecutable "tsc" >>= \case

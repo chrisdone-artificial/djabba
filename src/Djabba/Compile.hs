@@ -83,16 +83,29 @@ data Build = Build
   -- ^ The dist directory (@djabba-dist@).
   , buildGhcPackages :: [Text]
   -- ^ The packages Haskell code may import from. GHC must have them.
+  , buildGhcPackageEnv :: Maybe FilePath
+  -- ^ A GHC package environment file (absolute), such as cabal writes for
+  -- a project: its package databases are used and its packages are
+  -- visible too.
   }
 
--- | Flags for every GHC run: no package environment files, and only the
--- configured packages visible (what inferior agents are told they may
--- import from).
+-- | Flags for every GHC run: only the configured packages visible (what
+-- inferior agents are told they may import from), and those of the
+-- configured package environment file. No other environment file is
+-- picked up.
 ghcFlags :: Build -> [String]
 ghcFlags build =
-  ["-package-env", "-", "-hide-all-packages"]
+  ["-package-env", maybe "-" id (buildGhcPackageEnv build), "-hide-all-packages"]
     ++ concat [["-package", T.unpack p] | p <- buildGhcPackages build]
     ++ ["-fdiagnostics-color=never", "-v0"]
+
+-- | A dynamically linked GHC runs Template Haskell splices by loading
+-- dynamic object files, so a splice that runs another blob's code needs
+-- that blob compiled both ways.
+ghcDynamicFlags :: IO [String]
+ghcDynamicFlags = do
+  info <- try (readProcess "ghc" ["--info"] "") :: IO (Either SomeException String)
+  pure ["-dynamic-too" | Right s <- [info], "(\"GHC Dynamic\",\"YES\")" `T.isInfixOf` T.pack s]
 
 tsOptions :: [(A.Key, Value)]
 tsOptions =
@@ -150,7 +163,9 @@ checkCandidate logger conn build0 mediaType content children = runExceptT $ do
         createDirectoryIfMissing True dir
         BS.writeFile (dir </> file) (TE.encodeUtf8 text)
         case c of
-          Ghc -> run "ghc" (ghcFlags build ++ ["-c", "-i"] ++ ["-i" <> blobDistDir dist d | d <- deps] ++ [file]) dir
+          Ghc -> do
+            dyn <- ghcDynamicFlags
+            run "ghc" (ghcFlags build ++ dyn ++ ["-c", "-i"] ++ ["-i" <> blobDistDir dist d | d <- deps] ++ [file]) dir
           Tsc -> do
             -- rootDirs makes `./M_<hash>` resolve across the blobs' directories.
             BL.writeFile (dir </> "tsconfig.json") . A.encode $
@@ -276,7 +291,8 @@ compileRoot progress conn actor build root = runExceptT $ do
     forM_ (zip [1 ..] hsBlobs) $ \(n, h) -> do
       ExceptT (ensureCompiled (const (pure ())) conn absBuild h)
       step n ("compiled M_" <> unHash h)
-    liftIO (run "ghc" (ghcFlags build ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i"] ++ ["-i" <> blobDistDir dist h | h <- hsBlobs] ++ ["-o", exe, "Main.hs"]) dir) >>= \case
+    dyn <- liftIO ghcDynamicFlags
+    liftIO (run "ghc" (ghcFlags build ++ dyn ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i"] ++ ["-i" <> blobDistDir dist h | h <- hsBlobs] ++ ["-o", exe, "Main.hs"]) dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "ghc was not found on PATH"
