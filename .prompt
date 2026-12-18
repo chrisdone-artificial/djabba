@@ -129,7 +129,11 @@ its root(s) as a graph, with the (truncated) uuid, name, content type,
 description, (truncated) hash, attributes in each node. and a
 clickable link that pops up a a plaintext source code viewer of the
 blob. then start the server looking at its own djabba db and give me a
-browser link to view it. use react-flow library.
+browser link to view it. use react-flow library. the display of cells
+(metadata, description, type signature, code previewer) are such that
+UUIDs, and hashes (those that they correspond to a cell on screen),
+show the title of that cell instead, with a mouse hover action that
+highlights the referred cell with a tooltip of the UUID/hash.
 
 there should be a cli and mcp command which exports a djabba.yaml file
 of every cell, with the key being the uuid, and properties of a sub
