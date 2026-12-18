@@ -6,6 +6,11 @@ TypeScript page (React Flow, laid out by dagre). It shows the roots of any djabb
 blobs. Each node gives the cell's UUID, name, content type, description and
 attributes and the blob's hash. Clicking the hash shows the blob's source.
 
+Where a description, an attribute or a blob's source refers to a cell that
+is on screen, by UUID or by blob hash, the viewer shows that cell's name
+instead. Hovering over the name highlights the cell's card, and the tooltip
+gives the UUID or hash as written.
+
 ![The graph viewer showing its own database: one root and its 18 blobs](screenshots/graph.png)
 
 Clicking a hash opens the source of that blob, here the Haskell `app` and

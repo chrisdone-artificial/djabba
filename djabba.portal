@@ -38,7 +38,7 @@ portal_Mjc3MDQ1MDAyZTI1ODcyY
 #     "path": "/home/chris/Work/chrisdone-artificial/djabba/examples/graph/djabb
 # }
 
-portal_MDg3NTg3ZWMwNGMxOWYzO
+portal_NDUwMWMzOTQ5NjZlY2VkM
 # (◒) cd examples/graph/ && djabba-dist/graph/graph djabba.db djabba-dist/graph/ 8088 localhost
-# Started: 2026-12-17 16:53:49
+# Started: 2026-12-18 10:14:23
 # http://localhost:8088/

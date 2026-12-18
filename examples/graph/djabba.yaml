@@ -1,3 +1,15 @@
+17893e4d-4091-4c35-9caf-b0e5fc4d02d5:
+  name: RefContext
+  content_type: typescript-value
+  description: 'A React context, made with React.createContext, through which the
+    page shares what is on screen: nodes, the blobs of the graph being shown (74241649-7db2-4511-bad1-feb602a6e2bb);
+    highlight, the hash of the blob whose card is to be highlighted, or null; and
+    setHighlight, which changes it. The default value has no nodes, a null highlight
+    and a setHighlight that does nothing. This is a .ts file, not .tsx: do not write
+    JSX, call React.createElement. Import React with `import * as React from "react";`.'
+  attributes:
+    type-signature: 'React.Context<{ nodes: M_74241649_7db2_4511_bad1_feb602a6e2bb.T[];
+      highlight: string | null; setHighlight: (hash: string | null) => void }>'
 19a5e12a-57e0-41a3-8f03-7d492e3c28fb:
   name: shorten
   content_type: typescript-value
@@ -62,6 +74,30 @@
   attributes:
     type-signature: Database.SQLite.Simple.Connection -> Data.Text.Text -> IO (Maybe
       Data.Text.Text)
+5a27dc01-c2ac-4df1-8e3b-42405e6febba:
+  name: RefText
+  content_type: typescript-value
+  description: 'A React function component that shows a text in which each reference
+    to a cell that is on screen is replaced by that cell''s name. It returns a React.Fragment
+    of strings and spans, so that it takes the font and wrapping of whatever it is
+    put in. The cells on screen are the nodes of 17893e4d-4091-4c35-9caf-b0e5fc4d02d5
+    (read with React.useContext). A reference is one of: a UUID written as 8-4-4-4-12
+    hex digits with hyphens; the same with underscores in place of the hyphens; or
+    a blob hash of exactly 64 hex digits. Each may have "M_" or "C_" directly before
+    it, which is then part of the reference, and none may be a piece of a longer run
+    of letters, digits or underscores. Compare hex digits without regard to case.
+    A UUID refers to the first node whose cell has that uuid; a hash refers to the
+    node with that hash. A reference to no node, or to a node whose cell is null,
+    stays as written. Any other reference is replaced by a span holding the cell''s
+    name, with the reference exactly as it was written as its title tooltip, a dotted
+    underline, a faint blue background, slightly rounded corners and cursor "help";
+    moving the mouse onto it calls the context''s setHighlight with the node''s hash,
+    and moving off it calls setHighlight(null). Build the lookup tables with React.useMemo.
+    Style with inline style objects only (there is no stylesheet). This is a .ts file,
+    not .tsx: do not write JSX, call React.createElement. Import React with `import
+    * as React from "react";`.'
+  attributes:
+    type-signature: '(props: { text: string }) => React.ReactElement'
 5ef0a01b-917f-4288-a4b3-7310ffe58ea4:
   name: SourceViewer
   content_type: typescript-value
@@ -70,12 +106,13 @@
     it appears or the hash changes, and shows "Loading…" until then, or the error.
     It covers the window with a dimmed backdrop; the dialog is centred, at most 900px
     wide and 80% of the window high, with a header holding the full hash and a Close
-    button, and the source in a scrolling <pre> in a monospace font, not wrapped.
-    Clicking the backdrop or pressing Escape calls onClose; clicking inside the dialog
-    does not. This is a .ts file, not .tsx: do not write JSX, call React.createElement.
-    Import React with `import * as React from "react";`. Style with inline style objects
-    only (there is no stylesheet); use a system sans-serif font for text and a monospace
-    font for hashes, UUIDs and code.'
+    button, and the source in a scrolling <pre> in a monospace font, not wrapped,
+    shown through 5a27dc01-c2ac-4df1-8e3b-42405e6febba so that the cells it refers
+    to appear by name. Clicking the backdrop or pressing Escape calls onClose; clicking
+    inside the dialog does not. This is a .ts file, not .tsx: do not write JSX, call
+    React.createElement. Import React with `import * as React from "react";`. Style
+    with inline style objects only (there is no stylesheet); use a system sans-serif
+    font for text and a monospace font for hashes, UUIDs and code.'
   attributes:
     type-signature: '(props: { hash: string; onClose: () => void }) => React.ReactElement'
 6d3c74fb-1ebe-40fe-88f7-4f0adadb7961:
@@ -91,10 +128,15 @@
     so do not pad or scroll it); while loading it shows "Loading…" there, on failure
     the error message, and if there are no roots a note saying the database has no
     roots. Clicking a hash opens a 5ef0a01b-917f-4288-a4b3-7310ffe58ea4 for that blob,
-    which closes again via its onClose. This is a .ts file, not .tsx: do not write
-    JSX, call React.createElement. Import React with `import * as React from "react";`.
-    Style with inline style objects only (there is no stylesheet); use a system sans-serif
-    font for text and a monospace font for hashes, UUIDs and code.'
+    which closes again via its onClose; closing it also sets the highlight to null.
+    The component keeps the highlighted hash (string or null, at first null) in its
+    state, and wraps everything it renders in the Provider of 17893e4d-4091-4c35-9caf-b0e5fc4d02d5,
+    whose value (made with React.useMemo) holds the loaded graph''s nodes (an empty
+    array until loaded), that highlight and its setter. This is a .ts file, not .tsx:
+    do not write JSX, call React.createElement. Import React with `import * as React
+    from "react";`. Style with inline style objects only (there is no stylesheet);
+    use a system sans-serif font for text and a monospace font for hashes, UUIDs and
+    code.'
   attributes:
     type-signature: () => React.ReactElement
 70edbb78-da66-4be4-8a81-cea8dca62a69:
@@ -173,11 +215,15 @@
     hash is a link-styled button that calls onViewSource(node.hash); the description,
     clamped to three lines, with the full text as its tooltip; then the attributes
     as a list of key and value, which takes the remaining height and scrolls if it
-    overflows. If node.cell is null, show the media type in place of the name and
-    "no cell" in place of the UUID. This is a .ts file, not .tsx: do not write JSX,
-    call React.createElement. Import React with `import * as React from "react";`.
-    Style with inline style objects only (there is no stylesheet); use a system sans-serif
-    font for text and a monospace font for hashes, UUIDs and code.'
+    overflows. Show the description and each attribute value through 5a27dc01-c2ac-4df1-8e3b-42405e6febba,
+    so that the cells they refer to appear by name. When the highlight of 17893e4d-4091-4c35-9caf-b0e5fc4d02d5
+    is this node''s hash, draw the card highlighted instead: a pale yellow background,
+    an amber border and a 3px amber inset box-shadow, so that nothing moves. If node.cell
+    is null, show the media type in place of the name and "no cell" in place of the
+    UUID. This is a .ts file, not .tsx: do not write JSX, call React.createElement.
+    Import React with `import * as React from "react";`. Style with inline style objects
+    only (there is no stylesheet); use a system sans-serif font for text and a monospace
+    font for hashes, UUIDs and code.'
   attributes:
     type-signature: '(props: { node: M_74241649_7db2_4511_bad1_feb602a6e2bb.T; onViewSource:
       (hash: string) => void }) => React.ReactElement'
