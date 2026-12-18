@@ -24,7 +24,7 @@ the database is thus:
      * typescript will do the same.
      * css will just use a prefix.
 * a blob: a static, unchanging thing which has a hash sha256 and reference other blobs in a merkle tree.
-* a root: set of one or more hashes of blobs which form a merkle tree/forest. they have a name like 'hs-main' or 'ts-main', and can point to more than one hash in a polyglot fashion
+* a root: set of cells, and set of one or more hashes of blobs which form a merkle tree/forest. they have a name like 'hs-main' or 'ts-main', and can point to more than one hash in a polyglot fashion. when the state is clean, the uuid and hash of the root will agree with the cell that the uuid points to. in a dirty editing state, they'll temporarily disagree.
 * a audit: a complete plain text log of every change that has been made in the system.
 
 content types for the cells will be:
@@ -137,9 +137,10 @@ highlights the referred cell with a tooltip of the UUID/hash.
 
 there should be a cli and mcp command which exports a djabba.yaml file
 of every cell, with the key being the uuid, and properties of a sub
-object being the metadata about the cells. exclude the hash and
-the generated code. one command called export and one command called
-import, which do the obvious things
+object being the metadata about the cells. exclude the hash and the
+generated code. include roots (i.e. what uuid they point to). one
+command called export and one command called import, which do the
+obvious things
 
 when anything is realised, update a djabba.lock.yaml file, which is
 like djabba.yaml but only contains UUIDs and hashes. add a 'lock'
