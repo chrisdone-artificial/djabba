@@ -48,7 +48,7 @@ data Command
 main :: IO ()
 main = do
   -- The tools' names and schemas do not depend on the environment.
-  let specs = hostTools (Env (error "no db") (error "no runner") (error "no build") "djabba.yaml" "cli" (\_ -> pure ()))
+  let specs = hostTools (Env (error "no db") (error "no runner") (error "no build") "djabba.yaml" "cli" (\_ -> pure ()) (\_ _ _ -> pure ()))
   (g, cmd) <- execParser (info (((,) <$> globalP <*> commandP specs) <**> helper) (fullDesc <> header "djabba"))
   dbPath <- maybe (maybe "djabba.db" id <$> lookupEnv "DJABBA_DB") pure (gDb g)
   dist <- makeAbsolute =<< maybe (maybe (takeDirectory dbPath </> "djabba-dist") id <$> lookupEnv "DJABBA_DIST") pure (gDist g)
@@ -63,6 +63,7 @@ main = do
             , envYaml = takeDirectory dbPath </> "djabba.yaml"
             , envActor = "host"
             , envLog = hPutStrLn stderr . ("djabba: " <>) . T.unpack
+            , envProgress = \_ _ message -> hPutStrLn stderr ("djabba: " <> T.unpack message)
             }
     case cmd of
       HostMcp -> runHost env

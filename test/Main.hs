@@ -167,6 +167,8 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   section "db + realization"
   conn <- openDB (dir </> "t.db")
   counter <- newIORef 0
+  reports <- newIORef []
+  let reported = reverse <$> readIORef reports <* writeIORef reports []
   let sources =
         Map.fromList
           [ ("Person", "data T = T { name :: String, age :: Int }\n  deriving (Show)")
@@ -188,6 +190,7 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
           , envYaml = dir </> "djabba.yaml"
           , envActor = "test"
           , envLog = const (pure ())
+          , envProgress = \n total message -> modifyIORef reports ((n, total, message) :)
           }
 
   Right personV <-
@@ -230,6 +233,9 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
     Right rs -> check f "realized Person then greet" (map rCell rs == [person, greet] && all rFresh rs)
   n <- readIORef counter
   check f "two inferior runs" (n == 2)
+  rep <- reported
+  check f ("realize reports N of M realised: " <> show rep) $
+    rep == [(0, 2, "0 of 2 realised"), (1, 2, "1 of 2 realised: Person"), (2, 2, "2 of 2 realised: greet")]
 
   pc <- getCellOrFail conn person
   gc' <- getCellOrFail conn greet
@@ -361,7 +367,11 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   rm <- realize env False mainCell
   check f ("realize main" <> either ((": " <>) . T.unpack) (const "") rm) (not (isLeft' rm))
   Right _ <- hostCall env "set_root" ["name" .= ("hs-prog" :: Text), "cells" .= [mainCell]]
+  _ <- reported
   cr <- hostCall env "compile_root" ["name" .= ("hs-prog" :: Text)]
+  crRep <- reported
+  check f ("compile_root reports its steps: " <> show crRep) $
+    [(n, total) | (n, total, _) <- crRep] == [(n, 4) | n <- [0 .. 4]]
   check f ("compile_root" <> either ((": " <>) . T.unpack) (const "") cr) (not (isLeft' cr))
   rootFiles <- listDirectory (dist </> "hs-prog")
   check f "compile_root wrote Main.hs and did not copy the modules" $
@@ -455,7 +465,11 @@ dbTests f = withSystemTempDirectory "djabba-test" $ \dir -> do
   staleCompile <- hostCall env "compile_root" ["name" .= ("rr" :: Text)]
   check f "compile_root refuses a root whose cell is not realized" $
     either ("is not realized" `T.isInfixOf`) (const False) staleCompile
+  _ <- reported
   rr <- hostCall env "realize_root" ["name" .= ("rr" :: Text)]
+  rrRep <- reported
+  check f ("realize_root counts each cell once: " <> show rrRep) $
+    [(n, total) | (n, total, _) <- rrRep] == [(0, 2), (1, 2), (2, 2)]
   Just rrNew <- getRoot conn "rr"
   greetNow <- getCellOrFail conn greet
   check f "realize_root realizes the root's cells and repoints it" $

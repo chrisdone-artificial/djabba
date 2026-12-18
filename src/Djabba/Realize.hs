@@ -10,6 +10,8 @@ module Djabba.Realize
 import Control.Exception (finally)
 import Control.Monad (void, when)
 import Data.Aeson (ToJSON (..), object, (.=))
+import Data.List (nub)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -36,6 +38,10 @@ data Env = Env
   -- ^ Where @export@ and @import@ keep the cells by default.
   , envActor :: Actor
   , envLog :: Text -> IO ()
+  , envProgress :: Int -> Int -> Text -> IO ()
+  -- ^ Told how many cells are realized, of how many, as a realization
+  -- goes (and likewise the steps of a compile). The host MCP passes these
+  -- on to a client that asked for progress.
   }
 
 data Realized = Realized
@@ -55,20 +61,41 @@ instance ToJSON Realized where
 -- even on failure, the lock file beside 'envYaml' is rewritten to list the
 -- output hash of every realized cell.
 realize :: Env -> Bool -> UUID -> IO (Either Text [Realized])
-realize env@Env {..} force uuid = do
+realize env@Env {..} force uuid =
+  closure env uuid >>= \case
+    Left e -> pure (Left e)
+    Right order -> do
+      when force (void (withTx envConn (invalidateCell envConn envActor uuid)))
+      realizeAll env order
+
+-- | A cell and all it depends on, dependencies first.
+closure :: Env -> UUID -> IO (Either Text [UUID])
+closure Env {..} uuid = do
   g <- cellGraph envConn Dependencies uuid
-  if
-    | null (cgOrder g) -> pure (Left ("no such cell: " <> UUID.toText uuid))
-    | cyc : _ <- cgCycles g ->
-        pure (Left ("dependency cycle: " <> T.intercalate ", " (map UUID.toText cyc)))
-    | otherwise -> do
-        when force (void (withTx envConn (invalidateCell envConn envActor uuid)))
-        go [] (map cellUuid (cgOrder g)) `finally` void (writeLock envConn (lockPath envYaml))
+  pure $
+    if
+      | null (cgOrder g) -> Left ("no such cell: " <> UUID.toText uuid)
+      | cyc : _ <- cgCycles g -> Left ("dependency cycle: " <> T.intercalate ", " (map UUID.toText cyc))
+      | otherwise -> Right (map cellUuid (cgOrder g))
+
+-- | Realize those of the cells that are not realized, in the order given
+-- (dependencies first), then rewrite the lock file. Progress is reported
+-- as the count of the cells that are realized: once at the start, and
+-- again as each one is.
+realizeAll :: Env -> [UUID] -> IO (Either Text [Realized])
+realizeAll env@Env {..} order = do
+  already <- length . filter (isJust . (>>= cellBlob)) <$> mapM (getCell envConn) order
+  report already Nothing
+  go already [] order `finally` void (writeLock envConn (lockPath envYaml))
   where
-    go acc [] = pure (Right (reverse acc))
-    go acc (u : us) =
+    total = length order
+    report n mname =
+      envProgress n total $
+        T.pack (show n) <> " of " <> T.pack (show total) <> " realised" <> maybe "" (": " <>) mname
+    go _ acc [] = pure (Right (reverse acc))
+    go n acc (u : us) =
       getCellOrFail envConn u >>= \c -> case cellBlob c of
-        Just h -> go (Realized u (cellName c) h False : acc) us
+        Just h -> go n (Realized u (cellName c) h False : acc) us
         Nothing ->
           realizeOne env c >>= \case
             Left e -> do
@@ -76,7 +103,8 @@ realize env@Env {..} force uuid = do
               pure (Left ("realizing " <> UUID.toText u <> " (" <> cellName c <> "): " <> e))
             Right h -> do
               envLog ("realized " <> UUID.toText u <> " (" <> cellName c <> ") -> " <> unHash h)
-              go (Realized u (cellName c) h True : acc) us
+              report (n + 1) (Just (cellName c))
+              go (n + 1) (Realized u (cellName c) h True : acc) us
 
 -- | Realize every cell a root records, with all they depend on, one cell
 -- at a time, and then point the root at the cells' current outputs. If
@@ -93,18 +121,21 @@ realizeRoot env@Env {..} name =
       | null (rootCells root) -> pure (Left ("root " <> name <> " records no cells; give set_root its cells first"))
       | length (rootBlobs root) > length (rootCells root) ->
           pure (Left ("root " <> name <> " holds blobs besides its cells' outputs; repoint it with set_root"))
-      | otherwise -> go (rootCells root) [] (rootCells root)
-  where
-    go cells acc [] =
-      setRoot envConn envActor name cells [] >>= \case
-        Left e -> pure (Left e)
-        Right root -> do
-          envLog ("root " <> name <> " -> " <> T.intercalate ", " (map unHash (rootBlobs root)))
-          pure (Right (root, reverse acc))
-    go cells acc (u : us) =
-      realize env False u >>= \case
-        Left e -> pure (Left e)
-        Right rs -> go cells (reverse [x | x <- rs, rCell x `notElem` map rCell acc] ++ acc) us
+      | otherwise ->
+          -- One order for all the root's cells, so that progress counts
+          -- every cell once. Each closure has dependencies first, and so
+          -- does their concatenation with repeats dropped.
+          fmap (nub . concat) . sequence <$> mapM (closure env) (rootCells root) >>= \case
+            Left e -> pure (Left e)
+            Right order ->
+              realizeAll env order >>= \case
+                Left e -> pure (Left e)
+                Right rs ->
+                  setRoot envConn envActor name (rootCells root) [] >>= \case
+                    Left e -> pure (Left e)
+                    Right root' -> do
+                      envLog ("root " <> name <> " -> " <> T.intercalate ", " (map unHash (rootBlobs root')))
+                      pure (Right (root', rs))
 
 -- | Spawn one inferior agent for one cell whose dependencies are realized.
 realizeOne :: Env -> Cell -> IO (Either Text Hash)

@@ -400,7 +400,7 @@ hostTools env@Env {envConn = conn, envActor = actor, envBuild = build, envYaml =
               Nothing -> pure (Left ("no such root: " <> name))
               Just r ->
                 rootStale conn r >>= \case
-                  [] -> compileRoot conn actor build r
+                  [] -> compileRoot (envProgress env) conn actor build r
                   stale ->
                     pure . Left $
                       "root "
@@ -437,4 +437,4 @@ renderAudit es =
     ]
 
 runHost :: Env -> IO ()
-runHost env = runServer "djabba" hostInstructions (hostTools env)
+runHost env = runServer "djabba" hostInstructions (\progress -> hostTools env {envProgress = progress})

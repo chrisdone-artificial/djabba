@@ -304,4 +304,4 @@ taskPrompt conn build token =
 
 -- | Serve the hermetic MCP for one session on stdio.
 runHermetic :: Conn -> Build -> Text -> IO ()
-runHermetic conn build token = runServer "djabba-hermetic" hermeticInstructions (hermeticTools conn build token)
+runHermetic conn build token = runServer "djabba-hermetic" hermeticInstructions (const (hermeticTools conn build token))

@@ -214,8 +214,11 @@ checkRootName name
 -- is on @PATH@ it bundles @main.js@, the modules and any npm packages they
 -- import into @bundle.js@. An @index.html@ is written that loads
 -- @bundle.js@, or @main.js@ when there is no bundle.
-compileRoot :: Conn -> Actor -> Build -> Root -> IO (Either Text Value)
-compileRoot conn actor build root = runExceptT $ do
+--
+-- Progress is reported in steps: one for each Haskell module, one for
+-- linking them, one for @tsc@ and one for bundling.
+compileRoot :: (Int -> Int -> Text -> IO ()) -> Conn -> Actor -> Build -> Root -> IO (Either Text Value)
+compileRoot progress conn actor build root = runExceptT $ do
   ExceptT (pure (checkRootName (rootName root)))
   dist <- liftIO (makeAbsolute (buildDist build))
   let dir = dist </> T.unpack (rootName root)
@@ -241,6 +244,12 @@ compileRoot conn actor build root = runExceptT $ do
           path = dir </> name
       same <- doesFileExist path >>= \e -> if e then (== bytes) <$> BS.readFile path else pure False
       unless same (BS.writeFile path bytes)
+  let hsSteps = if null hsFiles then 0 else length hsFiles + 1
+      total = hsSteps + (if null tsFiles then 0 else 2)
+      step n what =
+        liftIO . progress n total $
+          T.pack (show n) <> " of " <> T.pack (show total) <> " steps done: " <> what
+  step 0 "compiling"
   -- The program's entry point is the `x` of the root's own Haskell blob.
   let exe = T.unpack (rootName root)
       hsRoots = [blobHash b | b <- blobs, blobHash b `elem` rootBlobs root, blobMediaType b == "text/x-haskell"]
@@ -264,11 +273,14 @@ compileRoot conn actor build root = runExceptT $ do
     -- through -i.
     let hsBlobs = [blobHash b | b <- blobs, isHs b]
         absBuild = build {buildDist = dist}
-    forM_ hsBlobs (ExceptT . ensureCompiled (const (pure ())) conn absBuild)
+    forM_ (zip [1 ..] hsBlobs) $ \(n, h) -> do
+      ExceptT (ensureCompiled (const (pure ())) conn absBuild h)
+      step n ("compiled M_" <> unHash h)
     liftIO (run "ghc" (ghcFlags build ++ ["--make", "-j", "-threaded", "-rtsopts", "-with-rtsopts=-N", "-i"] ++ ["-i" <> blobDistDir dist h | h <- hsBlobs] ++ ["-o", exe, "Main.hs"]) dir) >>= \case
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "ghc was not found on PATH"
+    step hsSteps ("linked " <> T.pack exe)
   -- Likewise for TypeScript: the app starts by calling the `x` of the
   -- root's own TypeScript blob.
   let tsRoots = [blobHash b | b <- blobs, blobHash b `elem` rootBlobs root, blobMediaType b == "text/typescript"]
@@ -289,6 +301,7 @@ compileRoot conn actor build root = runExceptT $ do
       Ok -> pure ()
       Failed e -> throwE e
       Missing -> throwE "tsc was not found on PATH; it is needed to compile TypeScript modules"
+    step (hsSteps + 1) "compiled the TypeScript modules"
     liftIO $ do
       removePathForcibly (dir </> "bundle.js")
       removePathForcibly (dir </> "bundle.css")
@@ -305,6 +318,7 @@ compileRoot conn actor build root = runExceptT $ do
         Ok -> pure True
         Failed e -> throwE e
         Missing -> pure False
+    step (hsSteps + 2) (if bundled then "bundled" else "no esbuild, so no bundle")
     liftIO $ do
       let script = if bundled then "bundle.js" else "main.js" :: Text
       -- esbuild writes the stylesheets the modules import next to the bundle.

@@ -269,6 +269,24 @@ and their assets.
 `delete_root`, `list_roots`, `export_root`, `compile_root`, `export`, `import`,
 `lock`, `gc`, `audit_log`.
 
+### Progress
+
+`realize_cell`, `realize_root` and `compile_root` take a while, so they
+report progress as they go. Over the host MCP, a client that sends a
+`progressToken` in the `_meta` of its `tools/call` request gets a
+`notifications/progress` for each step, before the response:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-1","progress":3,"total":20,"message":"3 of 20 realised: mimeType"}}
+```
+
+Realizing counts cells: the cell (or the root's cells) and all they depend
+on, each counted once. The first report says how many were realized
+already, and one more follows as each cell is realized. Compiling a root
+counts steps: one for each Haskell module, one for linking, one for `tsc`
+and one for bundling. From the command line the same messages go to
+stderr.
+
 ## Limits
 
 * Without `ANTHROPIC_API_KEY`, `--bare` is off (it never reads OAuth

@@ -2,6 +2,8 @@
 -- JSON-RPC 2.0), exposing tools only.
 module Djabba.MCP
   ( Tool (..)
+  , Progress
+  , noProgress
   , runServer
   -- * Argument helpers
   , Args
@@ -39,6 +41,14 @@ data Tool = Tool
   , toolRun :: Args -> IO (Either Text Value)
   -- ^ 'Left' is reported to the client as a tool error (isError = true).
   }
+
+-- | Report how far a long-running tool has got: steps done, steps in
+-- all, and a line saying so. The steps done must grow from one report to
+-- the next.
+type Progress = Int -> Int -> Text -> IO ()
+
+noProgress :: Progress
+noProgress _ _ _ = pure ()
 
 reqArg :: FromJSON a => Text -> Args -> Either Text a
 reqArg k o = case KM.lookup (K.fromText k) o of
@@ -84,8 +94,13 @@ pBool :: Text -> Value
 pBool d = object ["type" .= ("boolean" :: Text), "description" .= d]
 
 -- | Serve the given tools on stdin/stdout until stdin closes.
-runServer :: Text -> Text -> [Tool] -> IO ()
-runServer serverName instructions tools = do
+--
+-- The tools are given a way to report progress. If the client asked for
+-- it, by sending a @progressToken@ in the @_meta@ of its @tools/call@
+-- request, each report is sent as a @notifications/progress@ before the
+-- response; otherwise reports go nowhere.
+runServer :: Text -> Text -> (Progress -> [Tool]) -> IO ()
+runServer serverName instructions toolsWith = do
   hSetBuffering stdout LineBuffering
   hSetBinaryMode stdin True
   hSetBinaryMode stdout True
@@ -98,6 +113,29 @@ runServer serverName instructions tools = do
         else do
           line <- BC.hGetLine stdin
           if BC.null (BC.strip line) then loop else handleLine line >> loop
+
+    tools = toolsWith noProgress
+
+    -- The token is a string or a number, and is sent back as it came.
+    progressFor params = case KM.lookup "_meta" params of
+      Just (Object meta)
+        | Just token <- KM.lookup "progressToken" meta
+        , isToken token ->
+            \done total message ->
+              send $
+                object
+                  [ "jsonrpc" .= ("2.0" :: Text)
+                  , "method" .= ("notifications/progress" :: Text)
+                  , "params"
+                      .= object
+                        [ "progressToken" .= token
+                        , "progress" .= done
+                        , "total" .= total
+                        , "message" .= message
+                        ]
+                  ]
+      _ -> noProgress
+    isToken = \case String _ -> True; Number _ -> True; _ -> False
 
     send :: Value -> IO ()
     send v = BL.hPut stdout (encode v <> "\n") >> hFlush stdout
@@ -152,7 +190,7 @@ runServer serverName instructions tools = do
           "tools/call" -> do
             let name = case KM.lookup "name" params of Just (String n) -> n; _ -> ""
                 args = case KM.lookup "arguments" params of Just (Object a) -> a; _ -> KM.empty
-            case [t | t <- tools, toolName t == name] of
+            case [t | t <- toolsWith (progressFor params), toolName t == name] of
               [] -> respondErr i (-32602) ("unknown tool: " <> name)
               t : _ -> do
                 r <- try (toolRun t args)
